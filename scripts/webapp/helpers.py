@@ -5246,9 +5246,10 @@ def build_sector_rotation_svg(themes: List[Dict[str, Any]],
         opacity = "0.45" if (t.get("member_count") or 0) <= 2 else "1"
         trail = [pts[theme] for pts in past if theme in pts] + [(x, y)]
         held = (t.get("position_value") or 0) > 0
-        # 保有の無いセクターは画面のチェックボックスで出し入れする (既定は保有だけ)
-        out.append(f'<g class="{"rot-held" if held else "rot-unheld"}" opacity="{opacity}">')
+        out.append(f'<g opacity="{opacity}">')
         if len(trail) >= 2:
+            # 保有の無いセクターの軌跡は画面のチェックボックスで出し入れする (既定は保有だけ。点は常に出す)
+            out.append(f'<g class="{"rot-trail-held" if held else "rot-trail-unheld"}">')
             pts_px = [(px(a), py(b)) for a, b in trail]
             # 矢印の先が今の点 (半径5) に隠れないよう、最後の線を点の縁の手前で止める
             (x1, y1), (x2, y2) = pts_px[-2], pts_px[-1]
@@ -5261,6 +5262,7 @@ def build_sector_rotation_svg(themes: List[Dict[str, Any]],
                        f'stroke-width="1.5" marker-end="url(#{arrow})"/>')
             for a, b in trail[:-1]:
                 out.append(f'<circle cx="{px(a):.1f}" cy="{py(b):.1f}" r="2" fill="{color}" fill-opacity="0.5"/>')
+            out.append('</g>')
         fill = color if held else "#fff"
         name = html.escape(theme)
         tip = (f"{name} / 順位 {t.get('rank')} (3週前 {t.get('rank_3w') or '—'}) / "
