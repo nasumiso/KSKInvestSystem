@@ -5245,7 +5245,9 @@ def build_sector_rotation_svg(themes: List[Dict[str, Any]],
         color = "#2e7d32" if y >= 0 else "#c62828"
         opacity = "0.45" if (t.get("member_count") or 0) <= 2 else "1"
         trail = [pts[theme] for pts in past if theme in pts] + [(x, y)]
-        out.append(f'<g opacity="{opacity}">')
+        held = (t.get("position_value") or 0) > 0
+        # 保有の無いセクターは画面のチェックボックスで出し入れする (既定は保有だけ)
+        out.append(f'<g class="{"rot-held" if held else "rot-unheld"}" opacity="{opacity}">')
         if len(trail) >= 2:
             pts_px = [(px(a), py(b)) for a, b in trail]
             # 矢印の先が今の点 (半径5) に隠れないよう、最後の線を点の縁の手前で止める
@@ -5259,7 +5261,7 @@ def build_sector_rotation_svg(themes: List[Dict[str, Any]],
                        f'stroke-width="1.5" marker-end="url(#{arrow})"/>')
             for a, b in trail[:-1]:
                 out.append(f'<circle cx="{px(a):.1f}" cy="{py(b):.1f}" r="2" fill="{color}" fill-opacity="0.5"/>')
-        fill = color if (t.get("position_value") or 0) > 0 else "#fff"
+        fill = color if held else "#fff"
         name = html.escape(theme)
         tip = (f"{name} / 順位 {t.get('rank')} (3週前 {t.get('rank_3w') or '—'}) / "
                f"TMF {t.get('tmf')} ({t.get('tmf_count', 0)}銘柄の中央値)")

@@ -3820,6 +3820,7 @@ class TestBuildPortfolioThemeSummary:
         svg = helpers.build_sector_rotation_svg(themes, snapshots, date(2026, 11, 28))
         assert svg.count("<polyline") == 2  # 半導体・防衛は 11/21 → 今。電力は過去の点が無い
         assert svg.count("marker-end=") == 2  # 軌跡の先に矢印
+        assert svg.count('class="rot-held"') == 1 and svg.count('class="rot-unheld"') == 2  # 保有の有無で出し入れ
         assert "&lt;電力&gt;" in svg and "<電力>" not in svg
         assert helpers.build_sector_rotation_svg([{"theme": "x", "rank": 1, "tmf": None}], {}, date(2026, 11, 28)) is None
 
