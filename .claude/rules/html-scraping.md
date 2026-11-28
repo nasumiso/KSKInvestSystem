@@ -28,6 +28,7 @@ HTMLパース処理を変更したら、以下を順に実行すること。
 | `TestLiveHtmlKessan` | `shintakane.py` | 決算速報パース |
 | `TestLiveHtmlTheme` | `make_market_db.py` | テーマランクパース |
 | `TestLiveHtmlForum` | `sentiment.py` | Yahoo掲示板の投稿抽出 |
+| `TestLiveHtmlCreditHistory` | `credit_history.py` | kabutan 信用残推移 (日次・週次) の表 |
 
 ## 注意事項
 
