@@ -11,6 +11,7 @@ import csv
 import json
 import os
 import re
+import statistics
 import uuid
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -4908,13 +4909,37 @@ def calc_theme_ranks(records: List[Dict[str, Any]], stock_map: Dict[str, Dict[st
             for i, (theme, score, count) in enumerate(scores)}
 
 
+def calc_theme_tmf(records: List[Dict[str, Any]],
+                   stock_map: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """セクターごとに構成銘柄の TMF の中央値を出す (issue #616)。
+
+    平均でなく中央値にするのは、決算などで1日だけ出来高が跳ねた銘柄が少数銘柄のセクターを動かすのを防ぐため。
+
+    Returns:
+        {テーマ: {"tmf": 中央値, "tmf_count": 値のある銘柄数}}。値のある銘柄が無いテーマは含めない。
+    """
+    result = {}
+    for theme, codes in _group_codes_by_theme(records).items():
+        values = [v for v in ((stock_map.get(c) or {}).get("tmf") for c in codes)
+                  if isinstance(v, (int, float))]
+        if values:
+            result[theme] = {"tmf": round(statistics.median(values), 1), "tmf_count": len(values)}
+    return result
+
+
 def record_theme_rank_snapshot(stock_map: Dict[str, Dict[str, Any]]) -> int:
-    """今日のセクター順位を portfolio_shelve に保存し、テーマ数を返す。日次バッチから呼ぶ (issue #531)。"""
+    """今日のセクター順位を portfolio_shelve に保存し、テーマ数を返す。日次バッチから呼ぶ (issue #531)。
+
+    順位の付いたテーマには、セクターの TMF (中央値) も一緒に残す (issue #616)。過去分は補完しない。
+    """
     import portfolio_shelve as ps
     from make_market_db import get_market_db  # 遅延 import (循環回避)
 
-    ranks = calc_theme_ranks(ps.list_records(include_excluded=False), stock_map,
-                             get_market_db().get("topix", {}))
+    records = ps.list_records(include_excluded=False)
+    ranks = calc_theme_ranks(records, stock_map, get_market_db().get("topix", {}))
+    for theme, tmf in calc_theme_tmf(records, stock_map).items():
+        if theme in ranks:
+            ranks[theme].update(tmf)
     if ranks:
         ps.save_theme_rank_snapshot(get_price_day(datetime.today()), ranks)
     return len(ranks)
@@ -5013,6 +5038,7 @@ def build_portfolio_theme_summary(
     # 今の順位は日次の記録と同じ関数で計算し、3週前・6週前だけを記録から引く (issue #531)
     topix = (market_db or {}).get("topix", {})
     ranks_now = calc_theme_ranks(records, stock_map, topix)
+    tmf_now = calc_theme_tmf(records, stock_map)
     base_day = get_price_day(datetime.today())
     ranks_3w = _past_theme_ranks(snapshots, base_day, 21)
     ranks_6w = _past_theme_ranks(snapshots, base_day, 42)
@@ -5081,6 +5107,8 @@ def build_portfolio_theme_summary(
             "rank": rank,
             "rs_6m_avg": now.get("score"),
             "rs_6m_count": now.get("count", 0),
+            "tmf": (tmf_now.get(theme) or {}).get("tmf"),
+            "tmf_count": (tmf_now.get(theme) or {}).get("tmf_count", 0),
             "rank_3w": rank_3w,
             "rank_6w": (ranks_6w.get(theme) or {}).get("rank"),
             # 正 = 順位が上がった
@@ -5116,6 +5144,137 @@ def build_portfolio_theme_summary(
         r["theme"],
     ))
     return result
+
+
+# ---- セクターの RS × 買いの優勢 (TMF) の4区分の図 (issue #616) ----
+
+# 軌跡に使う過去の点 (base_day の何日前か。古い順)
+_ROTATION_TRAIL_DAYS = (21, 14, 7)
+
+
+def _rotation_points(entries: Dict[str, Dict[str, Any]]) -> Dict[str, Tuple[float, float]]:
+    """{テーマ: {rank, tmf}} から図の座標 {テーマ: (x, y)} を出す。
+
+    x = 順位を 0〜100 に (1位 = 100、最下位 = 0、1テーマなら 50)。順位の数は tmf の有無によらず数える。
+    y = tmf − tmf のある全テーマの中央値。順位と tmf の両方があるテーマだけ返す。
+    """
+    ranked = {t: e for t, e in entries.items() if isinstance(e.get("rank"), int)}
+    tmfs = [e["tmf"] for e in ranked.values() if isinstance(e.get("tmf"), (int, float))]
+    if not tmfs:
+        return {}
+    n, med = len(ranked), statistics.median(tmfs)
+    return {
+        t: (50.0 if n == 1 else 100.0 * (n - e["rank"]) / (n - 1), e["tmf"] - med)
+        for t, e in ranked.items() if isinstance(e.get("tmf"), (int, float))
+    }
+
+
+def _rotation_trail_days(snapshots: Dict[date, Dict[str, Dict[str, Any]]], base_day: date) -> List[date]:
+    """軌跡に使う記録の日 (古い順、重複なし、base_day 当日は除く)。引き方は3週前・6週前の順位と同じ。"""
+    days = set()
+    for back in _ROTATION_TRAIL_DAYS:
+        target = base_day - timedelta(days=back)
+        floor = target - timedelta(days=_THEME_RANK_LOOKBACK_TOLERANCE_DAYS)
+        candidates = [d for d in snapshots if floor <= d <= target]
+        if candidates:
+            days.add(max(candidates))
+    return sorted(days)
+
+
+def build_sector_rotation_svg(themes: List[Dict[str, Any]],
+                              snapshots: Dict[date, Dict[str, Dict[str, Any]]],
+                              base_day: date) -> Optional[str]:
+    """セクター別サマリーの上に置く散布図を SVG で返す (issue #616)。点が無ければ None。
+
+    横軸 = セクター順位 (6ヶ月相対) を 0〜100 に、縦軸 = セクターの TMF 中央値 − 全セクターの中央値。
+    軌跡は3週間分の記録から引き、tmf の無い日 (記録を始める前) は飛ばす。
+    """
+    now = _rotation_points({t["theme"]: {"rank": t.get("rank"), "tmf": t.get("tmf")} for t in themes})
+    if not now:
+        return None
+    past = [_rotation_points(snapshots[d]) for d in _rotation_trail_days(snapshots, base_day)]
+    by_theme = {t["theme"]: t for t in themes}
+
+    all_y = [y for _, y in now.values()] + [y for pts in past for _, y in pts.values()]
+    y_max = float(max(5, int(max(abs(y) for y in all_y)) + 1))
+    width, height = 760, 440
+    left, right, top, bottom = 48, 16, 16, 36
+    pw, ph = width - left - right, height - top - bottom
+
+    def px(x: float) -> float:
+        return left + pw * x / 100.0
+
+    def py(y: float) -> float:
+        return top + ph * (y_max - y) / (2 * y_max)
+
+    out = [f'<svg class="sector-rotation" viewBox="0 0 {width} {height}" width="100%" '
+           f'style="max-width:{width}px;font-size:11px;" role="img" '
+           f'aria-label="セクターの RS と買いの優勢 (TMF) の4区分">']
+    # 軌跡の矢印 (古い → 今)。色は今の点と同じ
+    out.append('<defs>' + "".join(
+        f'<marker id="{mid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" '
+        f'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{c}"/></marker>'
+        for mid, c in (("rot-arrow-up", "#2e7d32"), ("rot-arrow-down", "#c62828"))) + '</defs>')
+    # 4区分の地色とラベル
+    cx, cy = px(50), py(0)
+    for x0, y0, w, h, fill in ((cx, top, left + pw - cx, cy - top, "#e8f3ec"),
+                               (left, top, cx - left, cy - top, "#f2f7f3"),
+                               (cx, cy, left + pw - cx, top + ph - cy, "#f8efef"),
+                               (left, cy, cx - left, top + ph - cy, "#fbf5f5")):
+        out.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{w:.1f}" height="{h:.1f}" fill="{fill}"/>')
+    for x, y, anchor, color, label in ((left + pw - 6, top + 14, "end", "#2e7d32", "RS強・買い優勢"),
+                                       (left + 6, top + 14, "start", "#2e7d32", "RS弱・買い優勢"),
+                                       (left + pw - 6, top + ph - 6, "end", "#c62828", "RS強・買い劣勢"),
+                                       (left + 6, top + ph - 6, "start", "#c62828", "RS弱・買い劣勢")):
+        out.append(f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}" fill="{color}" '
+                   f'font-weight="bold">{label}</text>')
+    # 軸と目盛り
+    out.append(f'<line x1="{cx:.1f}" y1="{top}" x2="{cx:.1f}" y2="{top + ph}" stroke="#888"/>')
+    out.append(f'<line x1="{left}" y1="{cy:.1f}" x2="{left + pw}" y2="{cy:.1f}" stroke="#888"/>')
+    for v in (0, 25, 50, 75, 100):
+        out.append(f'<text x="{px(v):.1f}" y="{top + ph + 14}" text-anchor="middle" fill="#666">{v}</text>')
+    for v in (y_max, 0.0, -y_max):
+        out.append(f'<text x="{left - 4}" y="{py(v) + 4:.1f}" text-anchor="end" fill="#666">{v:+.0f}</text>')
+    out.append(f'<text x="{left + pw / 2:.1f}" y="{height - 4}" text-anchor="middle" fill="#666">'
+               'セクター順位 (6ヶ月相対、1位 = 100) →</text>')
+    out.append(f'<text x="12" y="{top + ph / 2:.1f}" text-anchor="middle" fill="#666" '
+               f'transform="rotate(-90 12 {top + ph / 2:.1f})">買いの優勢 (TMF、全セクターの中央値との差) →</text>')
+    # 点と軌跡
+    for theme, (x, y) in sorted(now.items()):
+        t = by_theme.get(theme) or {}
+        color = "#2e7d32" if y >= 0 else "#c62828"
+        opacity = "0.45" if (t.get("member_count") or 0) <= 2 else "1"
+        trail = [pts[theme] for pts in past if theme in pts] + [(x, y)]
+        held = (t.get("position_value") or 0) > 0
+        out.append(f'<g opacity="{opacity}">')
+        if len(trail) >= 2:
+            # 保有の無いセクターの軌跡は画面のチェックボックスで出し入れする (既定は保有だけ。点は常に出す)
+            out.append(f'<g class="{"rot-trail-held" if held else "rot-trail-unheld"}">')
+            pts_px = [(px(a), py(b)) for a, b in trail]
+            # 矢印の先が今の点 (半径5) に隠れないよう、最後の線を点の縁の手前で止める
+            (x1, y1), (x2, y2) = pts_px[-2], pts_px[-1]
+            dist = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+            if dist > 8:
+                pts_px[-1] = (x2 - (x2 - x1) * 7 / dist, y2 - (y2 - y1) * 7 / dist)
+            line = " ".join(f"{a:.1f},{b:.1f}" for a, b in pts_px)
+            arrow = "rot-arrow-up" if y >= 0 else "rot-arrow-down"
+            out.append(f'<polyline points="{line}" fill="none" stroke="{color}" stroke-opacity="0.6" '
+                       f'stroke-width="1.5" marker-end="url(#{arrow})"/>')
+            for a, b in trail[:-1]:
+                out.append(f'<circle cx="{px(a):.1f}" cy="{py(b):.1f}" r="2" fill="{color}" fill-opacity="0.5"/>')
+            out.append('</g>')
+        fill = color if held else "#fff"
+        name = html.escape(theme)
+        tip = (f"{name} / 順位 {t.get('rank')} (3週前 {t.get('rank_3w') or '—'}) / "
+               f"TMF {t.get('tmf')} ({t.get('tmf_count', 0)}銘柄の中央値)")
+        out.append(f'<circle cx="{px(x):.1f}" cy="{py(y):.1f}" r="5" fill="{fill}" stroke="{color}" '
+                   f'stroke-width="2"><title>{tip}</title></circle>')
+        # 右端の点はラベルが切れるので左側に出す
+        lx, anchor = (px(x) - 7, "end") if x > 85 else (px(x) + 7, "start")
+        out.append(f'<text x="{lx:.1f}" y="{py(y) + 4:.1f}" text-anchor="{anchor}" fill="#333">{name}</text>')
+        out.append('</g>')
+    out.append('</svg>')
+    return "".join(out)
 
 
 # ---- エピソード単位の週足チャート (issue #366) ----

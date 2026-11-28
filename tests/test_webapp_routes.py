@@ -2286,6 +2286,17 @@ class TestPortfolioThemeSummary:
         assert "セクター別 RSスコア サマリー" in html
         assert "半導体" in html
 
+    def test_rotation_chart_shown(self, summary_app, monkeypatch):
+        """順位と TMF がそろうと表の上に4区分の図が出る (issue #616)。"""
+        import make_market_db
+        from webapp import helpers
+        monkeypatch.setattr(helpers, "_bulk_get_stock_data",
+                            lambda codes: {c: {"chg_26w": 1.2, "tmf": 60.0} for c in codes})
+        monkeypatch.setattr(make_market_db, "get_market_db", lambda: {"topix": {"chg_26w": 1.0}})
+        html = summary_app.test_client().get("/portfolio/themes/summary").data.decode()
+        assert 'class="sector-rotation"' in html
+        assert "RS強・買い優勢" in html
+
 
 class TestChatLinkRoutes:
     """issue #265: 外部チャットリンク AJAX ルート"""

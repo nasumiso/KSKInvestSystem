@@ -3783,6 +3783,48 @@ class TestBuildPortfolioThemeSummary:
             "防衛": {"score": 20.0, "rank": 3, "count": 1},
         }
 
+    def test_record_snapshot_with_theme_tmf(self, monkeypatch):
+        """順位の付いたテーマに TMF の中央値を添えて記録し、順位の無いテーマは記録しない (issue #616)。"""
+        import make_market_db
+        import portfolio_shelve as ps
+        records = [
+            self._record("1111", ["半導体"]), self._record("2222", ["半導体"]),
+            self._record("3333", ["半導体"]), self._record("4444", ["電力"]),
+        ]
+        stock_map = {
+            "1111": {"chg_26w": 1.2, "tmf": 40.0}, "2222": {"chg_26w": 1.1, "tmf": 90.0},
+            "3333": {"chg_26w": 1.0, "tmf": 55.0},  # 中央値は 55 (平均なら 61.7)
+            "4444": {"tmf": 70.0},  # chg_26w なし → 順位が無いので記録しない
+        }
+        saved = {}
+        monkeypatch.setattr(ps, "list_records", lambda include_excluded=False: records)
+        monkeypatch.setattr(ps, "save_theme_rank_snapshot", lambda day, ranks: saved.update(ranks))
+        monkeypatch.setattr(make_market_db, "get_market_db", lambda: {"topix": {"chg_26w": 1.0}})
+        assert helpers.record_theme_rank_snapshot(stock_map) == 1
+        assert saved == {"半導体": {"score": 10.0, "rank": 1, "count": 3, "tmf": 55.0, "tmf_count": 3}}
+
+    def test_sector_rotation_svg(self):
+        """x は順位を 0〜100 に、y は TMF の全テーマ中央値との差。tmf の無い過去の記録は軌跡に入れない (issue #616)。"""
+        from datetime import date
+        themes = [
+            {"theme": "半導体", "rank": 1, "tmf": 60.0, "tmf_count": 3, "member_count": 3, "position_value": 1.0},
+            {"theme": "防衛", "rank": 2, "tmf": 50.0, "tmf_count": 3, "member_count": 3, "position_value": 0},
+            {"theme": "<電力>", "rank": 3, "tmf": 40.0, "tmf_count": 1, "member_count": 1, "position_value": 0},
+        ]
+        assert helpers._rotation_points({t["theme"]: t for t in themes}) == {
+            "半導体": (100.0, 10.0), "防衛": (50.0, 0.0), "<電力>": (0.0, -10.0)}
+        snapshots = {
+            date(2026, 11, 7): {"半導体": {"rank": 3}, "防衛": {"rank": 1}},  # tmf 記録前 → 飛ばす
+            date(2026, 11, 21): {"半導体": {"rank": 2, "tmf": 55.0}, "防衛": {"rank": 1, "tmf": 45.0}},
+        }
+        svg = helpers.build_sector_rotation_svg(themes, snapshots, date(2026, 11, 28))
+        assert svg.count("<polyline") == 2  # 半導体・防衛は 11/21 → 今。電力は過去の点が無い
+        assert svg.count("marker-end=") == 2  # 軌跡の先に矢印
+        # 軌跡だけを保有の有無で出し入れする (保有の半導体と、保有の無い防衛。電力は軌跡が無い)
+        assert svg.count('class="rot-trail-held"') == 1 and svg.count('class="rot-trail-unheld"') == 1
+        assert "&lt;電力&gt;" in svg and "<電力>" not in svg
+        assert helpers.build_sector_rotation_svg([{"theme": "x", "rank": 1, "tmf": None}], {}, date(2026, 11, 28)) is None
+
     def test_past_ranks_from_snapshots(self, monkeypatch):
         """3週前・6週前は記録から引き、許容日数より古い記録しか無ければ None (issue #531)。"""
         from datetime import date

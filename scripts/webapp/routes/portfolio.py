@@ -36,13 +36,14 @@ import margin_estimate as me
 import portfolio_shelve as ps
 import research_shelve
 import stage_llm
-from ks_util import DATA_DIR
+from ks_util import DATA_DIR, get_price_day
 from webapp.helpers import (
     MONTHLY_TAG_DESCRIPTIONS,
     TAG_DESCRIPTIONS,
     THEME_SUMMARY_SORT_FIELDS,
     _parse_research_update_md,
     build_portfolio_theme_summary,
+    build_sector_rotation_svg,
     compute_cell_styles,
     get_stock_data,
     list_portfolio_with_indicators,
@@ -1707,7 +1708,10 @@ def theme_summary():
     if sort_key not in THEME_SUMMARY_SORT_KEYS:
         sort_key = DEFAULT_THEME_SUMMARY_SORT
 
-    themes = build_portfolio_theme_summary(sort_key=sort_key)
+    snapshots = ps.load_theme_rank_snapshots()
+    themes = build_portfolio_theme_summary(sort_key=sort_key, snapshots=snapshots)
+    # RS × 買いの優勢 (TMF) の4区分の図 (issue #616)
+    rotation_svg = build_sector_rotation_svg(themes, snapshots, get_price_day(datetime.datetime.today()))
     total_members = sum(t["member_count"] for t in themes)
 
     sort_urls = {
@@ -1718,6 +1722,7 @@ def theme_summary():
         "portfolio_theme_summary.html",
         themes=themes,
         total_members=total_members,
+        rotation_svg=rotation_svg,
         active_sort=sort_key,
         sort_urls=sort_urls,
     )

@@ -39,6 +39,7 @@
   table.theme-summary:not(.show-dev-more) .col-dev-more { display: none; }
   table.theme-summary .col-toggle { margin: 0 0 0 0.2em; padding: 0 0.3em; font-size: 0.8em; line-height: 1.2;
     color: #666; background: #f5f7fa; border: 1px solid #d8dee6; border-radius: 3px; cursor: pointer; }
+  #sector-rotation-box.hide-unheld .rot-trail-unheld { display: none; }
 </style>
 
 {% macro fmt_pct(v) %}{% if v is none %}—{% else %}{{ '%+.1f'|format(v) }}%{% endif %}{% endmacro %}
@@ -60,6 +61,22 @@
   セクターを付けた銘柄がありません。
 </p>
 {% else %}
+{# issue #616: RS × 買いの優勢 (TMF) の4区分。SVG はサーバーで組み立てる (テーマ名はエスケープ済み) #}
+{% if rotation_svg %}
+{# 点は常に全セクター。軌跡の矢印は既定で保有のあるセクターだけ。保有が1つも無ければ最初から全セクター #}
+{% set has_held = themes|selectattr('position_value')|list|length > 0 %}
+<div id="sector-rotation-box" class="{% if has_held %}hide-unheld{% endif %}" style="margin:0 0 1em 0;">
+  <label style="font-size:0.85em;color:#555;">
+    <input type="checkbox" id="sector-rotation-all"{% if not has_held %} checked{% endif %}> 全セクターの矢印 (軌跡) を表示
+  </label>
+  {{ rotation_svg|safe }}
+  <p style="font-size:0.8em;color:#666;margin:0.3em 0 0 0;">
+    縦軸は資金流入額ではなく、引け値の位置から推定した買いの優勢 (TMF、21日。構成銘柄の中央値) を全セクターの中央値と比べた値。
+    暴落局面では下げ渋っただけのセクターも右上に入りやすいので、軌跡 (3週前 → 今を矢印で。右・上へ動いてきたか) と合わせて読む。
+    塗りは保有あり、薄い点は構成2銘柄以下。
+  </p>
+</div>
+{% endif %}
 <p style="font-size:0.85em;color:#666;margin:0 0 0.4em 0;">
   {{ themes|length }} セクター / {{ total_members }} 銘柄
 </p>
@@ -139,6 +156,12 @@
   </tbody>
 </table>
 <script>
+// issue #616: 4区分の図で、保有の無いセクターの軌跡の出し入れ
+(function () {
+  const box = document.getElementById('sector-rotation-box');
+  const cb = document.getElementById('sector-rotation-all');
+  if (box && cb) cb.addEventListener('change', () => box.classList.toggle('hide-unheld', !cb.checked));
+})();
   document.querySelectorAll('table.theme-summary .col-toggle').forEach(function (btn) {
     var table = btn.closest('table');
     var cls = 'show-' + btn.dataset.colGroup;
