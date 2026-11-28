@@ -1901,6 +1901,13 @@ def main(force=False):
         update_todays_news()
         update_credit_balance()
         update_credit_daily_estimate()
+        try:
+            import credit_history
+
+            # 後から登録した銘柄の信用残の過去分 (issue #612)。初回の全銘柄分は手で流す
+            credit_history.backfill(limit=credit_history.BATCH_LIMIT)
+        except Exception as e:  # noqa: BLE001 - 日次バッチは止めない
+            log_warning(f"[credit_history] 過去分の取得失敗: {e}")
         update_new_high_low()
         update_nikkei_vi()
         update_fear_greed_jp()  # VI 更新後に呼ぶ (nikkei_vi.json を参照するため)

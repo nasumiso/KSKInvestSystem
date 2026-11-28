@@ -25,6 +25,7 @@ import make_market_db
 import market_breadth
 import rironkabuka
 import sentiment
+import credit_history
 from ks_util import http_get_html, UPD_CACHE, UPD_FORCE
 
 # テスト用銘柄（大型株・安定して存在する）
@@ -302,3 +303,20 @@ class TestLiveHtmlForum:
             assert key in posts[0]
         assert posts[0]["post_date"], "投稿日時が取れていない"
         _sleep()
+
+
+class TestLiveHtmlCreditHistory:
+    """credit_history.py — kabutan 信用残推移ページ (日次・週次) 取得→パース (issue #612)"""
+
+    def test_信用残推移の表の抽出(self):
+        """日次は買残の株数と金額、週次は買残の株数が取れること"""
+        for ashi, columns in (("day", credit_history.DAILY_COLUMNS), ("wek", credit_history.WEEKLY_COLUMNS)):
+            rows = credit_history.parse_margin_table(
+                credit_history._get(credit_history.KABUTAN_URL % (TEST_CODE, ashi, 1)))
+            assert len(rows) > 0, "%s の信用残の表が読めない (HTMLフォーマット変更？)" % ashi
+            row = dict(zip(columns, rows[0]))
+            assert len(rows[0]) == len(columns)
+            assert isinstance(row["buy_shares"], int), "買残の株数が数値でない"
+            if "buy_amount" in row:
+                assert isinstance(row["buy_amount"], int), "買残の金額が数値でない"
+            _sleep()
