@@ -230,6 +230,44 @@ def get_weekly_html(code_s, cache=True):
 
 
 
+TMF_WINDOW = 21  # Twiggs Money Flow の期間 (原典どおり 21日の Wilder 平滑、issue #616)
+
+
+def calc_tmf(price_list, window=TMF_WINDOW):
+    """Twiggs Money Flow を 0〜100 (50 が中立) で返す (issue #616)。
+
+    各日の値幅を max(高値, 前日終値)〜min(安値, 前日終値) とし、引け値の位置
+    ((終値−下端) − (上端−終値)) ÷ (上端−下端) に出来高を掛けた値と出来高を、
+    それぞれ Wilder 平滑 (α = 1/window) して割る。最初の window 日の単純平均を種にする。
+    値幅が 0 の日は寄与 0 (出来高は分母に入る)。資金流入額ではなく、買いの優勢の目安。
+
+    Args:
+        price_list: [date, open, high, low, close, volume, ...] のリスト。新しい日付が先頭
+        window: 平滑の期間
+    Returns:
+        float | None: window+1 本そろわない、または平滑した出来高が 0 なら None
+    """
+    if len(price_list) < window + 1:
+        return None
+    flows, vols = [], []
+    # 古い日から順に並べる (前日終値が要るので最古の1本は前日としてだけ使う)
+    for i in range(len(price_list) - 2, -1, -1):
+        _, _, high, low, close, volume = price_list[i][:6]
+        prev_close = price_list[i + 1][4]
+        top, bottom = max(high, prev_close), min(low, prev_close)
+        loc = ((close - bottom) - (top - close)) / (top - bottom) if top > bottom else 0.0
+        flows.append(volume * loc)
+        vols.append(volume)
+    flow_s = sum(flows[:window]) / window
+    vol_s = sum(vols[:window]) / window
+    for f, v in zip(flows[window:], vols[window:]):
+        flow_s += (f - flow_s) / window
+        vol_s += (v - vol_s) / window
+    if vol_s <= 0:
+        return None
+    return round(50 + 50 * flow_s / vol_s, 1)
+
+
 def calc_avg_volume_d(price_list):
     """平均出来高の計算
     Params:
@@ -2073,6 +2111,8 @@ def parse_price_text_from_list(price_current, price_list):
     # "20日,5日(,買い集め)"のフォーマット
     price["sell_pressure_ratio"] = sell_pressure_ratio[0:3]
     price["stddev_volatility"] = sell_pressure_ratio[3:5]
+    # セクターの買いの優勢 (issue #616)
+    price["tmf"] = calc_tmf(price_list)
 
     # 出来高
     res_dict = calc_avg_volume_d(price_list)

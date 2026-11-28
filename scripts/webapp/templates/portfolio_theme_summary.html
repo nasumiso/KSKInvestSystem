@@ -60,6 +60,17 @@
   セクターを付けた銘柄がありません。
 </p>
 {% else %}
+{# issue #616: RS × 買いの優勢 (TMF) の4区分。SVG はサーバーで組み立てる (テーマ名はエスケープ済み) #}
+{% if rotation_svg %}
+<div style="margin:0 0 1em 0;">
+  {{ rotation_svg|safe }}
+  <p style="font-size:0.8em;color:#666;margin:0.3em 0 0 0;">
+    縦軸は資金流入額ではなく、引け値の位置から推定した買いの優勢 (TMF、21日。構成銘柄の中央値) を全セクターの中央値と比べた値。
+    暴落局面では下げ渋っただけのセクターも右上に入りやすいので、軌跡 (3週前 → 今を矢印で。右・上へ動いてきたか) と合わせて読む。
+    塗りは保有あり、薄い点は構成2銘柄以下。
+  </p>
+</div>
+{% endif %}
 <p style="font-size:0.85em;color:#666;margin:0 0 0.4em 0;">
   {{ themes|length }} セクター / {{ total_members }} 銘柄
 </p>
