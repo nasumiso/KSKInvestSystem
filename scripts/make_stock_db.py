@@ -82,7 +82,7 @@ def has_price_data(stocks, code_s, latest=False):
     """
     # code = int(code)
     if code_s in stocks:
-        if "sell_pressure_ratio" in stocks[code_s]:
+        if "access_date_price" in stocks[code_s]:
             if latest:
                 is_latest, interval_day = is_latest_price(stocks, code_s)
                 if is_latest:
@@ -662,7 +662,6 @@ def update_db(stocks, stock_data):
     _PROTECTED_DICT_KEYS = {"shihyo"}
     _PROTECTED_LIST_KEYS = {
         "gyoseki_current", "gyoseki_quarter",
-        "stddev_volatility", "sell_pressure_ratio", "sell_pressure_ratio_w",
         "price_log", "price_week_log",
     }
     # 0値での上書きを防止するキー（計算失敗時に0が返される）
@@ -1378,45 +1377,8 @@ def make_signal(stock, reasons=None):
             signal += "[週ブ]"
             signal += "%s(%s)," % (vdbspl[0], vdbspl[1])
             break  # 一つにしておく(最新日)
-    # 買い圧力レシオ(5日)による買われ過ぎ売われすぎ
-    sell_ratio = stock.get("sell_pressure_ratio", [])
-    if sell_ratio:
-        sell_ratio_5 = sell_ratio[1]
-        if sell_ratio_5 >= 75:
-            signal += "\n[買過]"
-        elif sell_ratio_5 <= 25:
-            signal += "\n[売過]"
     signal = signal.strip()
 
-    # 売りシグナル
-    # 50DMAを下回っていて、買い圧力レシオが45以下で、RSが70以上
-    # つまり今まで上がっていたものが弱くなっている
-    # rs_rank = stock.get("momentum_pt", 0)
-    rs_raw = stock.get("rs_raw", 0)
-    sell_ratio = stock.get("sell_pressure_ratio", [])
-    if rs_raw >= 1.2:
-        if sell_ratio:
-            sell_ratio_20 = sell_ratio[0]
-            warn = 0
-            warn_parts = []  # tooltip 用: 成立した条件を実際の値で残す
-            if sell_ratio_20 < 45:
-                warn += 1
-                warn_parts.append("買い圧力レシオ(20日) %.0f < 45" % sell_ratio_20)
-            kairi_wma10 = stock.get("price_kairi_wma10", 0)
-            if kairi_wma10 < 0:
-                warn += 1
-                warn_parts.append("wma10割れ (乖離 %+.1f%%)" % kairi_wma10)
-            if warn >= 2:
-                tags.append("売")
-            elif warn == 1:
-                tags.append("警")
-            if warn:
-                # RS は成立条件ではなく判定に入る前提 (強かった銘柄に限定) なので注記に回す
-                reasons[tags[-1]] = "%s　※RS %.2f の強い銘柄が%s悪化" % (
-                    " / ".join(warn_parts),
-                    rs_raw,
-                    "2条件とも" if warn >= 2 else "1条件のみ",
-                )
     # 早売確定フラグ: 30日10ma維持実績ありで10ma割れ後、翌日以降にA日安値を安値で下回った。
     if bool(stock.get("ma10_break_confirmed")):
         tags.append("早売")
@@ -1504,22 +1466,19 @@ def get_access_dates_expr(stock_data):
     return date_exp
 
 
-def get_vola_and_sell_press_expr(stock_data):
-    try:
-        # ボラティリティ
-        vola = ",".join([str(int(v)) for v in stock_data.get("stddev_volatility", [])])
-        # 買い圧力レシオと買い集め指数
-        sprs = stock_data.get("sell_pressure_ratio", [])
-        sprs_w = stock_data.get("sell_pressure_ratio_w", [])
-        sell_press = price.get_spr_expr(sprs, sprs_w)
-        # 50DMA(10WMA)との乖離率
-        kairi_wma10 = stock_data.get("price_kairi_wma10", 0)
-        sell_press += ", %+d" % (kairi_wma10)
-
-    except TypeError:
-        vola = ""
-        sell_press = ""
-    return vola, sell_press
+def get_tmf_and_kairi_expr(stock_data):
+    """TMF (21日 EMA) と 50DMA (=10WMA) 乖離率の文字列表現を返す (issue #617)。"""
+    tmf = stock_data.get("tmf")
+    if isinstance(tmf, (int, float)) and not isinstance(tmf, bool) and math.isfinite(tmf):
+        tmf_s = "%.1f" % tmf
+    else:
+        tmf_s = "-"
+    kairi = stock_data.get("price_kairi_wma10")
+    if isinstance(kairi, (int, float)) and not isinstance(kairi, bool) and math.isfinite(kairi):
+        kairi_s = "%+d" % int(kairi)
+    else:
+        kairi_s = "+0"
+    return "%s, %s" % (tmf_s, kairi_s)
 
 
 def get_signal_tags_prevrank_expr(stock_data):
@@ -1700,8 +1659,7 @@ CODE_RANK_HEADERS = [
     "更新日(業績|指標|価格)",
     "シグナル",
     "トレンドテンプレート",
-    "ローソク足ボラティリティ(20,5)",
-    "売り圧力レシオ(20,5) 買い集め(週,日) 50DMA乖離率",
+    "TMF(21日) 50DMA乖離率",
     "業績(今季/今四半期 売上/営利成長率)",
     "進捗率(現四半期/売上(前年)利益(前年)",
     "指標(時価総額|PER|EVR|ROE|売上高営業利益率|有利子負債自己負債比率|自己資本比率)",
@@ -1743,7 +1701,7 @@ def build_code_rank_row(
     kessanbi = kessan.get_kessanbi_expr(stock_data)
     # ---- テクニカル
     trend = get_trend_template_expr(stock_data)
-    vola, sell_press = get_vola_and_sell_press_expr(stock_data)
+    tmf_kairi = get_tmf_and_kairi_expr(stock_data)
     # ---- ポートフォリオ
     ports = []
     if code_s in pf_stocks:
@@ -1785,8 +1743,7 @@ def build_code_rank_row(
         "更新日(業績|指標|価格)": date_exp,
         "シグナル": signal,
         "トレンドテンプレート": trend,
-        "ローソク足ボラティリティ(20,5)": vola,
-        "売り圧力レシオ(20,5) 買い集め(週,日) 50DMA乖離率": sell_press,
+        "TMF(21日) 50DMA乖離率": tmf_kairi,
         "業績(今季/今四半期 売上/営利成長率)": growth_exp,
         "進捗率(現四半期/売上(前年)利益(前年)": progress_expr,
         "指標(時価総額|PER|EVR|ROE|売上高営業利益率|有利子負債自己負債比率|自己資本比率)": indicator_expr,

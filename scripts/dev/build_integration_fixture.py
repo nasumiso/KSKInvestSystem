@@ -19,7 +19,7 @@ access_date_rironkabuka score_gyoseki shihyo_pt momentum_pt funda_pt
 gyoseki_current gyoseki_quarter shihyo rironkabuka rironkabuka_up
 rironkabuka_down rironkabuka_preceding kessanbi kessan_jisseki_date
 price_log price_week_log rs_raw rs_rank_log stock_rank_log trend_template
-avg_volume_d stddev_volatility sell_pressure_ratio sell_pressure_ratio_w
+avg_volume_d tmf
 price_kairi_ma10 price_kairi_wma10
 """.split()
 

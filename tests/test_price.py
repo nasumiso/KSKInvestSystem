@@ -86,51 +86,6 @@ def test_local_daily_price_short_history(monkeypatch, count):
 
 
 # ==================================================
-# calc_sell_pressure_ratio
-# ==================================================
-class TestCalcSellPressureRatio:
-    """買い圧力レシオの計算テスト"""
-
-    def _make_price_list(self, count=25):
-        """テスト用の価格データを生成する
-        各要素: (日付, 始値, 高値, 安値, 終値, 出来高)
-        日付若い順（最新が先頭）
-        """
-        base_price = 1000
-        price_list = []
-        for i in range(count):
-            open_p = base_price + i * 2
-            high_p = open_p + 20
-            low_p = open_p - 10
-            close_p = open_p + 5
-            volume = 100000 + i * 1000
-            price_list.append((f"2025/01/{count - i:02d}", open_p, high_p, low_p, close_p, volume))
-        return price_list
-
-    def test_returns_five_values(self):
-        """戻り値が5要素であること"""
-        price_list = self._make_price_list()
-        result = price.calc_sell_pressure_ratio(price_list)
-        assert len(result) == 5
-
-    def test_ratio_range(self):
-        """レシオが0〜100の範囲"""
-        price_list = self._make_price_list()
-        result = price.calc_sell_pressure_ratio(price_list)
-        sp20, sp5 = result[0], result[1]
-        assert 0 <= sp20 <= 100
-        assert 0 <= sp5 <= 100
-
-    def test_volatility_nonnegative(self):
-        """ボラティリティが非負"""
-        price_list = self._make_price_list()
-        result = price.calc_sell_pressure_ratio(price_list)
-        vol20, vol5 = result[3], result[4]
-        assert vol20 >= 0
-        assert vol5 >= 0
-
-
-# ==================================================
 # parse_date_str
 # ==================================================
 class TestParseDateStr:
@@ -483,7 +438,6 @@ class TestCalcDailyIndicators:
         for key in (
             "distribution_days", "distribution_days_with_close", "followthrough_days",
             "daily_history", "direction_signal",
-            "spr_20", "spr_5", "spr_buygagher", "rv_20", "rv_5",
             # state machine の FTD/ラリー判定が当日 OHLV をトップレベルキーから読むため必須
             "price", "low", "high", "volume",
         ):
@@ -1039,13 +993,6 @@ class TestCalcWeeklyIndicators:
         assert "trend_template" in result
         assert isinstance(result["trend_template"], list)
 
-    def test_sell_pressure_ratio_w(self):
-        """sell_pressure_ratio_wが3要素リストであること"""
-        wpl = self._make_weekly_price_list(55)
-        result = price._calc_weekly_indicators(wpl)
-        assert "sell_pressure_ratio_w" in result
-        assert len(result["sell_pressure_ratio_w"]) == 3
-
     def test_price_kairi_wma10(self):
         """price_kairi_wma10がfloat/intであること"""
         wpl = self._make_weekly_price_list(55)
@@ -1212,8 +1159,7 @@ class TestParsePriceTextFromList:
         result_dict, _ = price.parse_price_text_from_list(1050, price_list)
         expected_keys = [
             "price",
-            "sell_pressure_ratio",
-            "stddev_volatility",
+            "tmf",
             "avg_volume_d",
             "pocket_pivot",
             "breakout",

@@ -21,7 +21,7 @@
   }
   /* ゲージ SVG のセルは縦 padding を持たせない。SVG 自体が背が高いため、
      指標タブ (ページ1) だけ行高が伸びてメモタブと表示件数がズレるのを防ぐ。 */
-  table.portfolio-list td.spr-gauge-cell { padding-top: 0; padding-bottom: 0; }
+  table.portfolio-list td.tmf-gauge-cell { padding-top: 0; padding-bottom: 0; }
   table.portfolio-list td.exit-signal-cell { position:relative; width:56px; min-width:56px; max-width:56px; padding:0; text-align:center; white-space:nowrap; }
   .exit-signal-text { position:relative; z-index:1; display:block; overflow:hidden; text-overflow:ellipsis; line-height:1.2; }
   .exit-gauge-slot { position:absolute; z-index:0; left:50%; top:0; width:40px; height:100%; line-height:0; transform:translateX(-50%); }
@@ -543,7 +543,7 @@
          セル側 tooltip はタグが出ている理由 (実際の値) を出すため凡例はここに集約 #}
       <th data-tap-explain data-page="1" title="自動判定タグ。&#10;{{ tag_descriptions.values()|join('\n') }}">タグ</th>
       <th data-tap-explain data-page="1" title="ポ/ブ記号。各銘柄の説明に発生日付を含む signal 全文">シグナル</th>
-      <th data-page="1" title="バー背景の濃淡で買い集め評価 (A=濃 / E=薄、左=緑 / 右=赤)">需給バランス</th>
+      <th data-tap-explain data-page="1" title="21日 EMA の TMF (50が中立、表示レンジ30〜70)。左=緑(買い優勢) / 右=赤(売り優勢)。同じチャート位置の銘柄を比べるときの、引けの需給の質の補助確認">需給バランス</th>
       <th data-page="1">時価総額</th>
       <th data-page="2">更新日</th>
       <th data-page="2">ステージ</th>
@@ -645,7 +645,7 @@
           style="{% if row.stop_dialog %}cursor:pointer;{% endif %}{{ row.styles.signal or '' }}">{% if row.signal_mark != "—" %}<span class="exit-signal-text">{{ row.signal_mark }}</span>{% endif %}
         {% if row.exit_gauge.svg %}<span class="exit-gauge-slot">{{ row.exit_gauge.svg|safe }}</span>{% endif %}
       </td>
-      <td data-page="1" class="spr-gauge-cell" title="{{ row.spr_gauge.tooltip }}">{{ row.spr_gauge.svg|safe }}</td>
+      <td data-tap-explain data-page="1" class="tmf-gauge-cell" title="{{ row.tmf_gauge.tooltip }}">{{ row.tmf_gauge.svg|safe }}</td>
       <td data-page="1" style="{{ row.styles.market_cap or '' }}">{{ row.market_cap }}</td>
       {# issue #327: ページ2 (手動入力)。更新日/ステージ/チャートパターンをページ1から移設 #}
       <td data-page="2" title="クリックで編集 (M/D 形式)"
