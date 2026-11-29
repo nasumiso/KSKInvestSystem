@@ -710,6 +710,10 @@ def _redirect_with_return_query(
 # ポートフォリオCSV取込 (issue #397 Phase3): アップロードした4CSVをプレビュー→反映の
 # 2ステップ間で使い回すための一時保存先。トークン (uuid) 単位でサブディレクトリを分ける。
 PORTFOLIO_CSV_IMPORT_TMP_DIR = os.path.join(DATA_DIR, "portfolio_csv_import_tmp")
+# 反映した保有CSVの原本の置き場。反映した時刻ごとにサブディレクトリを分ける
+# (SBI は "SaveFile (5).csv" のように名前が重なるため)。MBA の Downloads から
+# 消しても原本を見返せるようにする。
+PORTFOLIO_CSV_DIR = os.path.join(DATA_DIR, "portfolio_csv")
 
 
 @portfolio_bp.route("/portfolio/csv-import/preview", methods=["POST"])
@@ -879,6 +883,8 @@ def csv_import_apply():
             csv_paths, as_of, dry_run=False, allow_partial=True, apply_records=True,
             overrides=overrides,
         )
+        shutil.copytree(tmp_dir, os.path.join(
+            PORTFOLIO_CSV_DIR, datetime.datetime.now().strftime("%Y%m%d_%H%M%S")))
     except ValueError as e:
         flash(f"CSV取込でエラーが発生しました: {e}", "error")
         return redirect(url_for("portfolio.dashboard"))

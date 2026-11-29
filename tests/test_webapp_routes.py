@@ -1993,6 +1993,7 @@ class TestPortfolioCsvImport:
         monkeypatch.setattr(
             portfolio_routes, "PORTFOLIO_CSV_IMPORT_TMP_DIR", str(tmp_path / "csv_import_tmp")
         )
+        monkeypatch.setattr(portfolio_routes, "PORTFOLIO_CSV_DIR", str(tmp_path / "portfolio_csv"))
 
         rec = rs.create_research_record("6501", "日立", overall_rating="A")
         rs.upsert_research_record(rec, db_path=db_path)
@@ -2127,7 +2128,7 @@ class TestPortfolioCsvImport:
         assert resp.status_code == 302
         assert not tmp_dir.exists()
 
-    def test_apply_is_available_when_preview_has_no_diffs(self, csv_import_app):
+    def test_apply_is_available_when_preview_has_no_diffs(self, csv_import_app, tmp_path):
         """差分ゼロでもCSVスナップショットを反映できる。"""
         import portfolio_shelve as ps
         import re
@@ -2150,6 +2151,9 @@ class TestPortfolioCsvImport:
 
         assert resp.status_code == 302
         assert ps.compute_merged_qty("6501") == 100
+        # 反映した CSV の原本は運用機に残る (MBA の Downloads から消せるように)
+        kept = list((tmp_path / "portfolio_csv").glob("*/*.csv"))
+        assert len(kept) == len(self._upload_files()["csv_files"])
 
     def test_quick_import_flashes_when_nothing_found(self, csv_import_app, monkeypatch):
         """未取込CSVが無ければ取り込まず、メッセージを出して一覧へ戻る。"""

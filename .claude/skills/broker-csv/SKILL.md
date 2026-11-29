@@ -1,0 +1,75 @@
+---
+name: broker-csv
+description: 楽天 (指示があれば SBI も) の保有・約定 CSV を Claude in Chrome でダウンロードし、運用機の WebApp でクイック取り込みを押し、取り込み済みの CSV を MBA の Downloads からゴミ箱へ移す。「CSV 取ってきて」「broker-csv」と言われたときに使用
+disable-model-invocation: true
+---
+
+# 証券会社の CSV の取得と取り込み (/broker-csv)
+
+`/broker-csv` は楽天だけ、`/broker-csv sbi` は楽天と SBI の両方 (SBI は指示したときだけ。普段の売買はほぼ楽天)。issue #614 で 2026-11-29 に1回通した手順。
+
+## 線引き
+
+- ログイン (ID・パスワード・2段階認証) はユーザーがする。Claude は認証情報を扱わない
+- 入るのは保有一覧・建玉一覧・取引履歴と、運用機の WebApp だけ。注文・振替・設定の画面には入らない
+- 保有の「この内容で反映」は**押さない**。確認画面で止めて、ユーザーに渡す (売却・新規IN の行に戦略や振り返りを書くため)。差分なしでユーザーが押してと言ったときだけ押す
+- ダウンロードは、この手順の CSV に限りスキルの起動を許可とみなす。ほかのファイルは聞く
+
+## 始める前に
+
+- **Claude のデスクトップアプリを終了しておく** (Cmd+Q)。起動していると拡張がデスクトップアプリにつながり、Claude Code から使えない (`list_connected_browsers` が空になる)
+- 最初に `tabs_context_mcp` (createIfEmpty) でつながったか確かめる。つながらなければ止めてユーザーに伝える
+
+## 1. 楽天
+
+1. 新しいタブで `https://www.rakuten-sec.co.jp/` を開き、ユーザーにログインを頼む
+2. **作業が終わるまで楽天のタブを閉じない**。楽天はセッションを URL (BV_SessionID) で持つので、閉じると切れてログインし直しになる。WebApp など他のページは別タブで開く
+3. ホームの「保有商品一覧」→「すべて」タブの「CSVで保存」→ `assetbalance(all)_YYYYMMDD_HHMMSS.csv`
+4. 上のメニューの「信用建玉一覧」→「CSV保存」→ `marginbalance(JP)_YYYYMMDD_HHMMSS.csv`
+5. 取引履歴 (国内株式) を開き、期間を「1ヶ月」(select の値 `1M`) にして「CSV形式で保存」→ `tradehistory(JP)_YYYYMMDD.csv`。重複は取り込み側で落ちるので、期間が前回と重なってよい
+
+各ダウンロードのあと `ls -lt ~/Downloads | head` で落ちたことを確かめる。
+
+## 2. SBI (`sbi` を指定したときだけ)
+
+SBI のセッションは cookie なので、タブを閉じても切れない。
+
+1. `https://site3.sbisec.co.jp/ETGate/` を開き、ログアウトの表示が無ければユーザーにログインを頼む
+2. ヘッダの「口座管理」。中のタブ (サマリー・保有証券・信用建玉…) は**画像**なので、`find` では取れない。スクリーンショットで位置を見てクリックする
+3. 「保有証券」タブ →「CSVダウンロード」→ `SaveFile (n).csv` (先頭行が「保有証券一覧」)
+4. 「信用建玉」タブ →「CSVダウンロード」→ `SaveFile (n).csv` (先頭行が「信用建玉一覧」)
+5. サブメニューの「取引履歴」→ 約定履歴で期間は初期値 (1ヶ月) のまま「照会」→「CSVダウンロード」→ `SaveFile_000001_00000n.csv`
+
+SBI の CSV は名前で中身が分からないので、`iconv -f SHIFT_JIS -t UTF-8` で先頭行を見て確かめる。
+
+## 3. 運用機の WebApp で取り込む
+
+別タブで `http://kosukemac-mini:5001/` を開く。
+
+1. 約定: `/trade-history` の「+ CSV取込」→「クイック取り込み」。そのまま取り込まれ、上部に「新規 n 件 / 重複スキップ n 件」が出る
+2. 保有: `/portfolio` の「CSV取り込み」→「クイック取り込み」→ 差分プレビューで**止める**
+
+WebApp のメニューは、開いた直後の1回目のクリックが効かないことがある。押したあとスクリーンショットで結果の表示を確かめ、出ていなければもう一度押す。
+
+## 4. 報告
+
+落としたファイル (名前・大きさ)、約定の新規件数、保有の差分の有無をまとめる。保有に差分があれば「確認画面で戦略・振り返りを書いて反映してください」と渡す。
+
+## 5. Downloads の片付け
+
+運用機に**同じ内容の原本がある** CSV だけをゴミ箱 (`~/.Trash`) へ移す。完全削除はしない。
+
+- 約定の原本: 運用機の `~/shintakane_data/trade_history/` (取り込むと保存される)
+- 保有の原本: 運用機の `~/shintakane_data/portfolio_csv/<反映時刻>/` (「この内容で反映」を押したときに保存される。反映前のものは残す)
+
+```bash
+# 運用機にある原本のハッシュ
+deploy/macmini.sh run bash -c 'cd ~/shintakane_data && find trade_history portfolio_csv -name "*.csv" -exec shasum -a 256 {} +' \
+  | awk '{print $1}' | sort -u > "$SCRATCH/ops_hashes.txt"
+# MBA の Downloads の証券会社の CSV のうち、同じハッシュがあるものを候補にする
+cd ~/Downloads && for f in assetbalance*.csv marginbalance*.csv tradehistory*.csv SaveFile*.csv; do
+  [ -f "$f" ] && grep -qx "$(shasum -a 256 "$f" | awk '{print $1}')" "$SCRATCH/ops_hashes.txt" && echo "$f"
+done
+```
+
+候補の一覧をユーザーに見せ、OK をもらってから `mv` で `~/.Trash/` へ移す。運用機にないものは残し、何が残ったかを伝える。
