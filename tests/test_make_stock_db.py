@@ -54,14 +54,14 @@ class TestHasPriceData:
         stocks = {}
         assert make_stock_db.has_price_data(stocks, "1234") is False
 
-    def test_no_sell_pressure(self):
-        """銘柄はあるが sell_pressure_ratio がない"""
+    def test_no_access_date_price(self):
+        """銘柄はあるが access_date_price がない"""
         stocks = {"1234": {"stock_name": "Test"}}
         assert make_stock_db.has_price_data(stocks, "1234") is False
 
     def test_has_data_no_latest(self):
         """latest=False でデータあり"""
-        stocks = {"1234": {"sell_pressure_ratio": [50, 60, 40, 2.5, 1.8]}}
+        stocks = {"1234": {"access_date_price": datetime(2026, 6, 13, 20, 0)}}
         assert make_stock_db.has_price_data(stocks, "1234", latest=False) is True
 
     def test_latest_uses_recent_weekday_for_price_log(self, monkeypatch):
@@ -73,7 +73,6 @@ class TestHasPriceData:
         )
         stocks = {
             "1234": {
-                "sell_pressure_ratio": [50, 60, 40, 2.5, 1.8],
                 "access_date_price": datetime(2026, 6, 13, 20, 0),
                 "price_log": [(date(2026, 6, 12), 1000)],
             }
@@ -174,58 +173,43 @@ class TestMakeSignal:
         assert isinstance(signal, str)
         assert isinstance(tags, list)
 
-    def test_no_signals(self):
-        """シグナルなしの通常データ"""
-        stock = {
-            "sell_pressure_ratio": [50, 50, 40, 2.5, 1.8],
-            "rs_raw": 0.5,
-        }
-        signal, tags = make_stock_db.make_signal(stock)
-        assert "売" not in tags
-        assert "警" not in tags
-
-    def test_high_sell_pressure(self):
-        """買われ過ぎシグナル"""
-        stock = {
-            "sell_pressure_ratio": [50, 80, 40, 2.5, 1.8],
-            "rs_raw": 0.5,
-        }
-        signal, tags = make_stock_db.make_signal(stock)
-        assert "[買過]" in signal
-
-    def test_low_sell_pressure(self):
-        """売られ過ぎシグナル"""
-        stock = {
-            "sell_pressure_ratio": [50, 20, 40, 2.5, 1.8],
-            "rs_raw": 0.5,
-        }
-        signal, tags = make_stock_db.make_signal(stock)
-        assert "[売過]" in signal
-
     @pytest.mark.parametrize(
-        "confirmed,expect",
+        "spr, rs_raw, kairi, ma10_confirmed",
         [
-            (True, True),
-            (False, False),
+            ([50, 80, 40], 0.5, 1.0, False),    # 旧 [買過] 条件
+            ([50, 20, 40], 0.5, 1.0, False),    # 旧 [売過] 条件
+            ([30, 50, 40], 1.5, -4.2, True),    # 旧 売/警 条件 + 早売あり
         ],
     )
-    def test_early_sell_tag(self, confirmed, expect):
-        """ma10_break_confirmed=True のとき早売タグが付く"""
-        stock = {"ma10_break_confirmed": confirmed}
-        _signal, tags = make_stock_db.make_signal(stock)
-        assert ("早売" in tags) is expect
-
-    def test_early_sell_tag_is_added_alongside_existing_sell_tags(self):
-        """既存の売り系タグを置き換えず、早売を併記する"""
+    def test_obsolete_spr_signals_and_sell_warn_tags_not_emitted(self, spr, rs_raw, kairi, ma10_confirmed):
+        """廃止された [買過]/[売過] と 売/警 タグは出ず、早売だけが残る (#617)。"""
         stock = {
-            "sell_pressure_ratio": [40, 50, 40, 2.5, 1.8],
-            "rs_raw": 1.2,
-            "price_kairi_wma10": -1.0,
-            "ma10_break_confirmed": True,
+            "sell_pressure_ratio": spr,
+            "rs_raw": rs_raw,
+            "price_kairi_wma10": kairi,
+            "ma10_break_confirmed": ma10_confirmed,
         }
-        _signal, tags = make_stock_db.make_signal(stock)
-        assert "売" in tags
-        assert "早売" in tags
+        signal, tags = make_stock_db.make_signal(stock)
+        assert "[買過]" not in signal
+        assert "[売過]" not in signal
+        assert "売" not in tags
+        assert "警" not in tags
+        assert ("早売" in tags) is ma10_confirmed
+
+    @pytest.mark.parametrize(
+        "stock_data, expected",
+        [
+            ({"tmf": 55.0, "price_kairi_wma10": 4.5685}, "55.0, +4"),
+            ({"tmf": 44.2, "price_kairi_wma10": -4.5685}, "44.2, -4"),
+            ({"price_kairi_wma10": 2.5}, "-, +2"),
+            ({"tmf": 55.0}, "55.0, +0"),
+            ({"tmf": float("nan"), "price_kairi_wma10": float("inf")}, "-, +0"),
+            ({"tmf": True, "price_kairi_wma10": False}, "-, +0"),
+        ],
+    )
+    def test_get_tmf_and_kairi_expr(self, stock_data, expected):
+        """TMF と float 乖離率の文字列表現が小数・欠損・非有限でも壊れない (#617)。"""
+        assert make_stock_db.get_tmf_and_kairi_expr(stock_data) == expected
 
     @pytest.mark.parametrize(
         "rank_log, expected_tag",
@@ -613,20 +597,20 @@ class TestUpdateDbProtectedListKeys:
         stocks = {
             "1234": {
                 "code_s": "1234",
-                "stddev_volatility": [12.5, 15.0],
-                "sell_pressure_ratio": [0.8, 0.6, 0.7],
+                "price_log": [(date(2026, 6, 12), 1000)],
+                "price_week_log": [(date(2026, 6, 12), 1000)],
                 "gyoseki_current": [{"year": 2025, "sales": 1000}],
             }
         }
         stock_data = {
             "code_s": "1234",
-            "stddev_volatility": [],
-            "sell_pressure_ratio": [],
+            "price_log": [],
+            "price_week_log": [],
             "gyoseki_current": [],
         }
         make_stock_db.update_db(stocks, stock_data)
-        assert stocks["1234"]["stddev_volatility"] == [12.5, 15.0]
-        assert stocks["1234"]["sell_pressure_ratio"] == [0.8, 0.6, 0.7]
+        assert stocks["1234"]["price_log"] == [(date(2026, 6, 12), 1000)]
+        assert stocks["1234"]["price_week_log"] == [(date(2026, 6, 12), 1000)]
         assert stocks["1234"]["gyoseki_current"] == [{"year": 2025, "sales": 1000}]
 
     def test_new_list_overwrites_existing(self):
@@ -634,15 +618,15 @@ class TestUpdateDbProtectedListKeys:
         stocks = {
             "1234": {
                 "code_s": "1234",
-                "stddev_volatility": [12.5, 15.0],
+                "price_log": [(date(2026, 6, 11), 990)],
             }
         }
         stock_data = {
             "code_s": "1234",
-            "stddev_volatility": [20.0, 25.0],
+            "price_log": [(date(2026, 6, 12), 1000)],
         }
         make_stock_db.update_db(stocks, stock_data)
-        assert stocks["1234"]["stddev_volatility"] == [20.0, 25.0]
+        assert stocks["1234"]["price_log"] == [(date(2026, 6, 12), 1000)]
 
 
 class TestUpdateDbProtectedZeroKeys:

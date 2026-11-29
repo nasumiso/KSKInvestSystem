@@ -2247,13 +2247,9 @@ class TestComputeCellStyles:
         "tags, expected",
         [
             ("最", f"background:{C['赤']};color:#fff"),
-            # 売 (2条件成立) は青、警 (1条件のみ) は弱い水色
-            ("売", f"background:{C['青']};color:#fff"),
-            ("警", f"background:{C['水色']};color:#fff"),
-            ("早売", f"background:{C['青']};color:#fff"),      # 「売」を含むので青
+            ("早売", f"background:{C['青']};color:#fff"),
             ("押", f"color:{C['青']}"),
-            ("警/押", f"background:{C['水色']};color:#fff"),   # 背景 > 青文字
-            ("早売/押", f"background:{C['青']};color:#fff"),   # 売り系背景 > 押し目文字
+            ("早売/押", f"background:{C['青']};color:#fff"),   # 早売背景 > 押し目文字
             ("", None),
         ],
     )
@@ -2280,35 +2276,15 @@ class TestFormatTagsTooltip:
 
     # tooltip の理由は make_signal が判定時点で書き出すので、表示側だけでなく
     # 判定側を通して「タグが出た条件と文言が一致するか」まで検証する。
-    @pytest.mark.parametrize(
-        "stock, expected_tags, expected_tooltip",
-        [
-            # 警: 成立した1条件だけを値付きで出す (wma10 は正なので出ない)。
-            # RS は成立条件ではなく前提なので "※" の注記側に回る
-            (
-                {"rs_raw": 1.35, "sell_pressure_ratio": [38, 50], "price_kairi_wma10": 2.5},
-                ["警"],
-                "警: 買い圧力レシオ(20日) 38 < 45　※RS 1.35 の強い銘柄が1条件のみ悪化",
-            ),
-            # 売: 2条件とも成立しているので両方並ぶ
-            (
-                {"rs_raw": 1.5, "sell_pressure_ratio": [30, 50], "price_kairi_wma10": -4.2},
-                ["売"],
-                "売: 買い圧力レシオ(20日) 30 < 45 / wma10割れ (乖離 -4.2%)"
-                "　※RS 1.50 の強い銘柄が2条件とも悪化",
-            ),
-            # 理由を持たないタグ (押) は tooltip に行が出ない
-            ({"pullback_20": "○", "access_date_price": _dt.datetime.now()}, ["押"], ""),
-        ],
-    )
-    def test_tooltip_matches_make_signal_decision(self, stock, expected_tags, expected_tooltip):
+    def test_tooltip_matches_make_signal_decision(self):
         from make_stock_db import make_signal
 
-        stock.setdefault("trend_template", [])
+        # 理由を持たないタグ (押) は tooltip に行が出ない
+        stock = {"pullback_20": "○", "access_date_price": _dt.datetime.now(), "trend_template": []}
         reasons = {}
         _signal, tags = make_signal(stock, reasons=reasons)
-        assert tags == expected_tags
-        assert helpers._format_tags_tooltip(reasons) == expected_tooltip
+        assert tags == ["押"]
+        assert helpers._format_tags_tooltip(reasons) == ""
 
     def test_rank_jump_reason_shows_actual_compared_date(self):
         """昇の比較相手は「5日以上前の最初のログ」なので、実日付を出す。
@@ -3439,37 +3415,36 @@ class TestBuildTrendInfoGauge:
         assert "Stage2コア未達: pr>ma30,40,ma30>ma40" in info["tooltip"]
 
 
-class TestBuildSprGaugeForStock:
-    """個別銘柄 (price 形式の sell_pressure_ratio / stddev_volatility) から
-    需給バランスゲージを組み立てるテスト (issue #247 portfolio_list 展開)"""
+class TestBuildTmfGaugeForStock:
+    """個別銘柄の TMF (21日 EMA) 中央起点ダイバージングバー生成テスト (issue #617)"""
 
-    def test_normal_renders_svg_and_tooltip(self):
-        """正常: sprs/vols が揃っている → svg は <svg> 開始、SVG 内 <title> + セル全体 tooltip に
-        買い集め評価が併記される (SVG <title> がホバー時に勝つため両方に出す)"""
-        # price.get_spr_expr で 週diff=10 → B / 日diff=12 → A になる入力
-        stock = {
-            "sell_pressure_ratio": [48, 45, 60],
-            "sell_pressure_ratio_w": [40, 42, 50],
-            "stddev_volatility": [2.4, 2.6],
-        }
-        gauge = helpers._build_spr_gauge_for_stock(stock)
-        assert gauge["svg"].startswith("<svg")
-        # バー単体 <title> に 買い圧 + 買い集め評価が併記される
-        assert "買い圧 48 ±2.4 (20日) 買い集めB" in gauge["svg"]
-        assert "買い圧 45 ±2.6 (5日) 買い集めA" in gauge["svg"]
-        assert gauge["svg"].index("(5日)") < gauge["svg"].index("(20日)")
-        # セル全体 tooltip にも (フォールバック用) 同等情報
-        assert "買い圧 48 ±2.4 (20日)" in gauge["tooltip"]
-        assert "買い集め 週B 日A" in gauge["tooltip"]
-        # 緑バーは週B 相当の中濃緑 (#9be29b)、赤バーは薄赤 (#f4c7c3) で統一
-        assert "#9be29b" in gauge["svg"]
-        assert "#f4c7c3" in gauge["svg"]
+    @pytest.mark.parametrize(
+        "tmf, expected_bar, expected_head",
+        [
+            (50.0, None, "TMF(21日) 50.0 — 拮抗"),  # 中央: 偏りなし (背景トラック + 中央線のみ)
+            (60.0, '<rect x="50" y="0" width="25" height="14" fill="#66bb6a"/>', "TMF(21日) 60.0 — 買い優勢"),
+            (20.0, '<rect x="0" y="0" width="50" height="14" fill="#e57373"/>', "TMF(21日) 20.0 — 売り優勢"),   # 30未満は左端クリップ
+            (85.5, '<rect x="50" y="0" width="50" height="14" fill="#66bb6a"/>', "TMF(21日) 85.5 — 買い優勢"),  # 70超は右端クリップ
+        ],
+    )
+    def test_renders_diverging_bar_and_clips_range(self, tmf, expected_bar, expected_head):
+        gauge = helpers._build_tmf_gauge_for_stock({"tmf": tmf})
+        svg = gauge["svg"]
+        assert svg.startswith("<svg")
+        assert 'fill="#f0f0f0"' in svg
+        assert 'x1="50" y1="0" x2="50" y2="14"' in svg
+        if expected_bar is None:
+            assert svg.count("<rect") == 1
+        else:
+            assert svg.count("<rect") == 2
+            assert expected_bar in svg
+        assert expected_head in svg
+        assert gauge["tooltip"].startswith(expected_head + "\n")
 
-    def test_missing_data_returns_em_dash(self):
-        """sprs/vols 欠損: svg は '—'、tooltip は空"""
-        gauge = helpers._build_spr_gauge_for_stock({})
-        assert gauge["svg"] == "—"
-        assert gauge["tooltip"] == ""
+    @pytest.mark.parametrize("stock", [{}, {"tmf": None}, {"tmf": float("nan")}, {"tmf": float("inf")}, {"tmf": True}])
+    def test_missing_or_invalid_returns_em_dash(self, stock):
+        gauge = helpers._build_tmf_gauge_for_stock(stock)
+        assert gauge == {"svg": "—", "tooltip": ""}
 
 
 class TestThemeNewsMdToHtml:
@@ -4070,14 +4045,12 @@ class TestSignalDisplay:
             "breakout": ["%s,180" % (anchor_day - timedelta(days=10)).strftime("%m/%d")],
             "trend_template": [],
             "access_date_price": anchor_now,
-            "sell_pressure_ratio": [50, 80, 40, 2.5, 1.8],
             "rs_raw": 0.5,
         }
         mark, full = helpers._format_signal(stock)
         assert mark == "ポ/ブ"
         assert "[ポ]" in full
         assert "[ブ]" in full
-        assert "[買過]" in full
 
     def test_resolve_markers_x_interp_and_drop(self):
         """発生日を週バー間で日割り按分し、窓内なら描画、窓外はdrop"""

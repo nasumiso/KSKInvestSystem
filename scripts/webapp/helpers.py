@@ -9,6 +9,7 @@ research_shelve のデータ取得・更新をWebアプリ用にラップする�
 import html
 import csv
 import json
+import math
 import os
 import re
 import statistics
@@ -2734,8 +2735,6 @@ TAG_DESCRIPTIONS = {
     "出": "出: 株探の出来高急増リストに直近掲載 (前日分まで)",
     "P": "P: 株探のPTSナイトランキングに直近掲載 (前日分まで)",
     "押": "押: 20MA押し目",
-    "売": "売: RS高いのに買い圧力レシオ<45 と wma10割れが同時成立",
-    "警": "警: RS高いのに買い圧力レシオ<45 か wma10割れのどちらかが成立",
     "早売": "早売: 10ma維持実績あり→10ma割れ後、最初に割れた日の安値を下回って確定",
     "急": "急: 順位が前日比で30%以上上昇",
     "昇": "昇: 順位が5日比で30%以上上昇",
@@ -2904,54 +2903,92 @@ def _annual_growth(stock: Dict[str, Any]) -> tuple:
     return result[1], result[2]
 
 
-def _extract_buy_collection_labels(stock: Dict[str, Any]) -> tuple:
-    """個別銘柄の sell_pressure_ratio / sell_pressure_ratio_w から
-    買い集め評価 (週, 日) のアルファベットラベルを返す。
+_TMF_GAUGE_WIDTH = 100
+_TMF_GAUGE_BAR_H = 14
+_TMF_GAUGE_MIN = 30.0
+_TMF_GAUGE_MAX = 70.0
+_TMF_GAUGE_BG = "#f0f0f0"     # 背景トラック
+_TMF_GAUGE_GREEN = "#66bb6a"  # 買い優勢 (中央50から右へ伸びる)
+_TMF_GAUGE_RED = "#e57373"    # 売り優勢 (中央50から左へ伸びる)
 
-    price.get_spr_expr の出力 (例 "47,32,D,E") からアルファベット部分のみ抽出。
-    片方/両方欠損は (None, None) や (週ラベル, None) で返す。
-    """
-    if not stock:
-        return (None, None)
-    sprs = stock.get("sell_pressure_ratio") or []
-    sprs_w = stock.get("sell_pressure_ratio_w") or []
-    if not sprs:
-        return (None, None)
+
+def _to_finite_float(v: Any) -> Optional[float]:
+    """None / bool / 数値化不能 / 非有限 (NaN, inf) を None に正規化する。"""
+    if v is None or isinstance(v, bool):
+        return None
     try:
-        from price import get_spr_expr  # 遅延 import (循環回避)
-        full = get_spr_expr(sprs, sprs_w)
-    except Exception:
-        return (None, None)
-    parts = full.split(",")
-    letters = [p for p in parts if p and not p.lstrip("+-").isdigit()]
-    sprw = letters[0] if len(letters) > 0 else None
-    sprbg = letters[1] if len(letters) > 1 else None
-    return (sprw, sprbg)
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
-def _build_spr_gauge_for_stock(stock: Dict[str, Any]) -> Dict[str, str]:
-    """個別銘柄の sell_pressure_ratio / stddev_volatility から需給バランスゲージを組み立てる。
+def build_tmf_gauge_tooltip(tmf: Any) -> str:
+    """TMF 1本バーの tooltip 文言を返す (issue #617)。欠損は空文字。
 
-    個別銘柄の price 指標は:
-      sell_pressure_ratio = [spr_20, spr_5, buygather]  (price.py 参照)
-      stddev_volatility   = [rv_20, rv_5]
-    市場指数 (make_market_db) の spr_20 / spr_5 / rv_20 / rv_5 と形式が違うため、
-    ここで取り出して build_spr_gauge_svg / build_spr_gauge_tooltip に渡す。
-    買い集め評価 (週/日) はバー背景の濃淡と tooltip に併記する。
+    PC ホバー (SVG <title>) とスマホタップ (<td title>) の両方で同じ解説が出るよう、
+    現在値・向き・見方の目安をまとめて返す。
     """
-    from make_market_db import build_spr_gauge_svg, build_spr_gauge_tooltip  # 遅延 import (循環回避)
-    sprs = stock.get("sell_pressure_ratio") or []
-    vols = stock.get("stddev_volatility") or []
-    spr_20 = sprs[0] if len(sprs) > 0 else None
-    spr_5 = sprs[1] if len(sprs) > 1 else None
-    rv_20 = vols[0] if len(vols) > 0 else None
-    rv_5 = vols[1] if len(vols) > 1 else None
-    sprw_label, sprbg_label = _extract_buy_collection_labels(stock)
+    tmf_f = _to_finite_float(tmf)
+    if tmf_f is None:
+        return ""
+    if tmf_f > 50.0:
+        state = "買い優勢"
+    elif tmf_f < 50.0:
+        state = "売り優勢"
+    else:
+        state = "拮抗"
+    return (
+        "TMF(21日) %.1f — %s\n"
+        "50が中立・表示30〜70 (右へ緑=引けで買い優勢 / 左へ赤=売り押され)"
+        % (tmf_f, state)
+    )
+
+
+def build_tmf_gauge_svg(tmf: Any) -> str:
+    """21日 EMA TMF の中央(50)起点ダイバージングバー (表示レンジ 30〜70) を SVG で返す (issue #617)。
+
+    TMF > 50 は中央から右へ緑バー、TMF < 50 は中央から左へ赤バーを伸ばす。
+    欠損・非有限は "—" を返す。30未満は左端、70超は右端にクリップし、
+    <title> にはクリップ前の実数値を載せる。
+    """
+    tmf_f = _to_finite_float(tmf)
+    if tmf_f is None:
+        return "—"
+    span = _TMF_GAUGE_MAX - _TMF_GAUGE_MIN
+    x = round(max(0.0, min(100.0, (tmf_f - _TMF_GAUGE_MIN) / span * _TMF_GAUGE_WIDTH)), 2)
+    center = _TMF_GAUGE_WIDTH / 2.0
+    title = html.escape(build_tmf_gauge_tooltip(tmf_f))
+    parts = [
+        '<title>%s</title>' % title,
+        '<rect x="0" y="0" width="%d" height="%d" fill="%s"/>' % (_TMF_GAUGE_WIDTH, _TMF_GAUGE_BAR_H, _TMF_GAUGE_BG),
+    ]
+    if x > center:
+        parts.append(
+            '<rect x="%g" y="0" width="%g" height="%d" fill="%s"/>'
+            % (center, round(x - center, 2), _TMF_GAUGE_BAR_H, _TMF_GAUGE_GREEN)
+        )
+    elif x < center:
+        parts.append(
+            '<rect x="%g" y="0" width="%g" height="%d" fill="%s"/>'
+            % (x, round(center - x, 2), _TMF_GAUGE_BAR_H, _TMF_GAUGE_RED)
+        )
+    parts.append(
+        '<line x1="%g" y1="0" x2="%g" y2="%d" stroke="#999" stroke-width="1"/>'
+        % (center, center, _TMF_GAUGE_BAR_H)
+    )
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">'
+        '%s</svg>'
+    ) % (_TMF_GAUGE_WIDTH, _TMF_GAUGE_BAR_H, _TMF_GAUGE_WIDTH, _TMF_GAUGE_BAR_H, "".join(parts))
+
+
+def _build_tmf_gauge_for_stock(stock: Dict[str, Any]) -> Dict[str, str]:
+    """個別銘柄の tmf (21日 EMA) から需給バランスゲージを組み立てる (issue #617)。"""
+    tmf = stock.get("tmf") if stock else None
     return {
-        "svg": build_spr_gauge_svg(spr_20, rv_20, spr_5, rv_5, sprw_label, sprbg_label),
-        "tooltip": build_spr_gauge_tooltip(
-            spr_20, rv_20, spr_5, rv_5, sprw_label, sprbg_label,
-        ),
+        "svg": build_tmf_gauge_svg(tmf),
+        "tooltip": build_tmf_gauge_tooltip(tmf),
     }
 
 
@@ -4348,7 +4385,7 @@ def _extract_indicators_for_portfolio(stock: Dict[str, Any]) -> Dict[str, Any]:
             "tags": "—",
             "signal_mark": "—",
             "signal_full": "",
-            "spr_gauge": {"svg": "—", "tooltip": ""},
+            "tmf_gauge": {"svg": "—", "tooltip": ""},
             "theoretical_diff": "—",
             "theoretical_diff_raw": None,
             "gyoseki_quarity_expr": "",
@@ -4426,7 +4463,7 @@ def _extract_indicators_for_portfolio(stock: Dict[str, Any]) -> Dict[str, Any]:
         "signal_mark": signal_mark,
         "signal_full": signal_full,
         "signal_display": _build_signal_display(stock),  # issue #253: tooltip+背景色
-        "spr_gauge": _build_spr_gauge_for_stock(stock),
+        "tmf_gauge": _build_tmf_gauge_for_stock(stock),
         "theoretical_diff": _format_theoretical_diff(stock),
         "theoretical_diff_raw": _theoretical_diff_raw(stock),
         "gyoseki_quarity_expr": gyoseki_quarity_expr,
@@ -4619,11 +4656,8 @@ def compute_cell_styles(row: Dict[str, Any], today: Optional[date] = None) -> Di
     tags = row.get("tags") or ""
     if "最" in tags:
         styles["tags"] = bg_with_white("赤")
-    elif "売" in tags:
-        # 売 (2条件成立) は青、警 (1条件のみ) は水色。トレンド列の強弱と同じ対応。
+    elif "早売" in tags:
         styles["tags"] = bg_with_white("青")
-    elif "警" in tags:
-        styles["tags"] = bg_with_white("水色")
     elif "押" in tags:
         styles["tags"] = f"color:{PORTFOLIO_COLORS['青']}"
     signal_mark = row.get("signal_mark") or ""
@@ -4660,8 +4694,7 @@ _CR_LABEL_MAP = {
     "モメンタム(現在.20日比/5日比)": "RSスコア",
     "テーマ人気": "テーマ人気",
     "トレンドテンプレート": "トレンド",
-    "ローソク足ボラティリティ(20,5)": "ボラ",
-    "売り圧力レシオ(20,5) 買い集め(週,日) 50DMA乖離率": "買い圧/買集/50DMA",
+    "TMF(21日) 50DMA乖離率": "TMF/50DMA",
     "業績(今季/今四半期 売上/営利成長率)": "売上/営利成長率",
     "進捗率(現四半期/売上(前年)利益(前年)": "進捗",
     "指標(時価総額|PER|EVR|ROE|売上高営業利益率|有利子負債自己負債比率|自己資本比率)": "",
@@ -4682,8 +4715,7 @@ _CR_GROUPS = [
     ]),
     ("テクニカル", [
         "トレンドテンプレート",
-        "ローソク足ボラティリティ(20,5)",
-        "売り圧力レシオ(20,5) 買い集め(週,日) 50DMA乖離率",
+        "TMF(21日) 50DMA乖離率",
     ]),
     ("業績", [
         "業績(今季/今四半期 売上/営利成長率)",

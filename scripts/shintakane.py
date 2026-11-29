@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timedelta
 import csv
 import json
+import math
 import shutil
 import traceback
 import glob
@@ -564,8 +565,7 @@ def todays_shintakane(upd=UPD_INTERVAL):
         "前日比(%)",
         "出来高",
         "時価総額",
-        "ローソク足ボラティリティ(20, 5)",
-        "売り圧力レシオ(20, 5)",
+        "TMF(21日)",
         "シグナル",
         "タグ",
         "決算",
@@ -599,18 +599,12 @@ def todays_shintakane(upd=UPD_INTERVAL):
         market = stock.get("market", "市場不明")
         # sector_detail = stock["sector_detail"]
         market_cap = int(stock["market_cap"])
-        try:
-            vola = ",".join(
-                [str(round(v, 0)) for v in stock.get("stddev_volatility", [])]
-            )
-        except TypeError:
-            log_warning("volaが取得できない")
-            vola = 0
-        sprs = stock.get("sell_pressure_ratio", [])
-        sprs_w = stock.get("sell_pressure_ratio_w", [])
-        import price
-
-        sell_press = price.get_spr_expr(sprs, sprs_w)
+        tmf = stock.get("tmf")
+        tmf_expr = (
+            "%.1f" % tmf
+            if isinstance(tmf, (int, float)) and not isinstance(tmf, bool) and math.isfinite(tmf)
+            else ""
+        )
         # pocket_pivot = stock.get("pocket_pivot", "")
         signal, tags = stock_db.make_signal(stock)
         tags = "/".join(tags)
@@ -637,8 +631,7 @@ def todays_shintakane(upd=UPD_INTERVAL):
                 d["zenjitsuhi_per"],
                 d["dekidaga"],
                 market_cap,
-                vola,
-                sell_press,
+                tmf_expr,
                 signal,
                 tags,
                 kessanbi,
@@ -680,8 +673,8 @@ def todays_shintakane(upd=UPD_INTERVAL):
                     )
                 )
                 log_print(
-                    "    %.2f %d | %d %d %d"
-                    % (vola, sell_press, score_gyoseki, shihyo_pt, mom_pt)
+                    "    %s | %d %d %d"
+                    % (tmf_expr or "-", score_gyoseki, shihyo_pt, mom_pt)
                 )
                 log_print("    %s" % overview)
             except TypeError as e:

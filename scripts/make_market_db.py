@@ -882,13 +882,12 @@ tr:hover { background: #f5f5f5; }
 /* table のデフォルト width:100% を解除し、列幅の合計だけのコンパクトな表にする */
 .market-table { width: auto; }
 .market-table th { background: #2c3e50; color: #fff; }
-/* 列幅: 市場名と市場状態は内容に合わせ最小幅、それ以外は固定 (需給バランスを広げ、FTDを狭める) */
+/* 列幅: 市場名と市場状態は内容に合わせ最小幅、それ以外は固定 */
 .market-table th, .market-table td { white-space: nowrap; }
 .market-table th.col-rs,    .market-table td.col-rs    { width: 60px; text-align: center; }
 .market-table th.col-trend, .market-table td.col-trend { width: 50px; text-align: center; padding: 0; }
 .market-table th.col-dd,    .market-table td.col-dd    { width: 80px; text-align: center; }
 .market-table th.col-ftd,   .market-table td.col-ftd   { width: 80px; text-align: center; }
-.market-table th.col-spr,   .market-table td.col-spr   { width: 140px; }
 .signal-sell { background: #fdedec; color: #c0392b; font-weight: bold; }
 .signal-buy { background: #eafaf1; color: #27ae60; font-weight: bold; }
 /* トレンド列の背景色 (portfolio 一覧と仕様統一: ◎=濃黄 / ◯=薄黄 / ×=青(全崩壊) / —=赤(欠損)) */
@@ -896,9 +895,6 @@ tr:hover { background: #f5f5f5; }
 .trend-bg-good     { background: #fce8b2; }  /* ◯ */
 .trend-bg-collapse { background: #4285f4; }  /* × (全条件miss=Stage4崩壊) */
 .trend-bg-missing  { background: #ea4335; }  /* — / 空 (未評価/欠損) */
-/* 需給バランスセル (issue #247): SPR/rv の横バー 2 本縦積み */
-.spr-gauge-cell { padding: 4px; vertical-align: middle; white-space: nowrap; }
-.spr-gauge-cell svg { display: block; width: 100%; height: auto; }
 /* market_state */
 .state-confirmed { background: #eafaf1; color: #27ae60; font-weight: bold; }
 .state-pressure  { background: #fffbe6; color: #b8860b; font-weight: bold; }
@@ -1869,154 +1865,6 @@ def _html_market_indicators(market_db):
     )
 
 
-_SPR_GAUGE_WIDTH = 100      # バー本体の幅 (= SPR 0〜100 のスケール)
-_SPR_GAUGE_BAR_H = 14       # 1 本のバーの高さ
-_SPR_GAUGE_BAR_GAP = 3      # 5日バーと20日バーの縦間隔
-
-# 買い集め評価 A〜E による緑バー (買い側) の背景色。C が現状色 (#d4f4d4)。
-# 赤バー (売り側) は濃淡を付けず固定色 (#f4d4d4)。
-_SPR_GAUGE_GREEN_COLORS = {
-    "A": "#5cc85c",
-    "B": "#9be29b",
-    "C": "#d4f4d4",
-    "D": "#ecfbec",
-    "E": "#f8fef8",
-}
-_SPR_GAUGE_GREEN_DEFAULT = _SPR_GAUGE_GREEN_COLORS["C"]
-_SPR_GAUGE_RED_FIXED = "#f4c7c3"  # パレットの「薄赤 (株価マイナス)」と統一
-
-
-def _to_finite_number(v):
-    """None / 数値化不能 / NaN を None に正規化する。それ以外は float を返す。"""
-    if v is None:
-        return None
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    if f != f:  # NaN
-        return None
-    return f
-
-
-def _format_spr_rv_text(spr_f, rv_f, period_label=None):
-    """SPR / rv 値を tooltip 表示用の文字列に整形する (バー単体 / セル全体で共通)。
-
-    spr_f / rv_f は _to_finite_number 通過後の float | None を渡す。
-    period_label を渡すと末尾に " (20日)" のような期間表記が付く。
-    """
-    base = "買い圧 %d" % int(round(spr_f))
-    if rv_f is not None:
-        base += " ±%.1f" % rv_f
-    if period_label:
-        base += " (%s)" % period_label
-    return base
-
-
-def _build_spr_gauge_bar_svg(spr, rv, y, period_label, bg_label=None):
-    """SPR/rv 1 本分のバー要素 (rect + ティック [+ ヒゲ]) を SVG 文字列で返す。
-
-    spr が欠損ならバー全体をスキップ ("" を返す)。rv 欠損ならヒゲ無しで描画。
-    spr は 0〜100 にクリップ、ヒゲ端も 0〜100 にクリップする。
-    period_label は "20日" / "5日" などの期間表示で、SVG <title> に埋め込み
-    バー単体のホバーで「買い圧 ±rv (20日) 買い集めX」が出るようにする。
-    bg_label は買い集め評価 (A〜E)。指定があれば緑バーの濃淡を 5 段階で変える
-    (A=濃 / C=現状 / E=薄)。赤バーは固定色。None や未知ラベルは C 相当にフォールバック。
-    """
-    spr_f = _to_finite_number(spr)
-    if spr_f is None:
-        return ""
-    spr_x = max(0.0, min(100.0, spr_f))
-    rv_f = _to_finite_number(rv)
-    bar_title = _format_spr_rv_text(spr_f, rv_f, period_label)
-    if bg_label:
-        bar_title += " 買い集め%s" % bg_label
-    parts = ['<title>%s</title>' % html_mod.escape(bar_title)]
-    # 背景塗り分け: 左=緑 (買い余地、濃淡=買い集め評価) / 右=赤 (売り圧、固定色)
-    green = _SPR_GAUGE_GREEN_COLORS.get(bg_label, _SPR_GAUGE_GREEN_DEFAULT)
-    parts.append(
-        '<rect x="0" y="%d" width="%g" height="%d" fill="%s"/>' % (
-            y, spr_x, _SPR_GAUGE_BAR_H, green,
-        )
-    )
-    parts.append(
-        '<rect x="%g" y="%d" width="%g" height="%d" fill="%s"/>' % (
-            spr_x, y, _SPR_GAUGE_WIDTH - spr_x, _SPR_GAUGE_BAR_H, _SPR_GAUGE_RED_FIXED,
-        )
-    )
-    # ヒゲ (± rv) を先に描いてからティックを最後に上載せ → 交差箇所でティックが消えない
-    if rv_f is not None:
-        whisker_lo = max(0.0, spr_x - rv_f)
-        whisker_hi = min(100.0, spr_x + rv_f)
-        whisker_y = y + _SPR_GAUGE_BAR_H / 2
-        parts.append(
-            '<line x1="%g" y1="%g" x2="%g" y2="%g" stroke="#555" stroke-width="1"/>' % (
-                whisker_lo, whisker_y, whisker_hi, whisker_y,
-            )
-        )
-    # 中央ティック (SPR 値の縦線): 太め
-    parts.append(
-        '<line x1="%g" y1="%d" x2="%g" y2="%d" stroke="#555" stroke-width="2"/>' % (
-            spr_x, y, spr_x, y + _SPR_GAUGE_BAR_H,
-        )
-    )
-    # 1 本のバーを <g> で包んで <title> をそのバー専用にする
-    return '<g>%s</g>' % "".join(parts)
-
-
-def build_spr_gauge_svg(spr_20, rv_20, spr_5, rv_5, sprw_label=None, sprbg_label=None):
-    """SPR/rv の横バーゲージ (2 本縦積み、上=5日 / 下=20日) を SVG 文字列で返す。
-
-    20日バー / 5日バーは独立に欠損判定する:
-      - spr_X が欠損 → 該当バーをスキップ (もう一方は描画)
-      - rv_X が欠損 → 該当バーはティック + 背景のみ (ヒゲ無し)
-      - spr_20 / spr_5 両方欠損 → "—" を返す
-    片側だけ欠損で両方非表示になる回帰を避けるため、内部で 2 本独立に判定する。
-    sprw_label (週評価 A〜E) → 20日バーの色濃度、sprbg_label (日評価) → 5日バーの色濃度。
-    None や未知ラベルは C 相当 (現状色) にフォールバック。
-    """
-    has_20 = _to_finite_number(spr_20) is not None
-    has_5 = _to_finite_number(spr_5) is not None
-    if not has_20 and not has_5:
-        return "—"
-    h = _SPR_GAUGE_BAR_H * 2 + _SPR_GAUGE_BAR_GAP
-    bars = [
-        _build_spr_gauge_bar_svg(spr_5, rv_5, 0, "5日", sprbg_label),
-        _build_spr_gauge_bar_svg(spr_20, rv_20, _SPR_GAUGE_BAR_H + _SPR_GAUGE_BAR_GAP, "20日", sprw_label),
-    ]
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">'
-        '%s</svg>'
-    ) % (_SPR_GAUGE_WIDTH, h, _SPR_GAUGE_WIDTH, h, "".join(bars))
-
-
-def build_spr_gauge_tooltip(spr_20, rv_20, spr_5, rv_5, sprw_label=None, sprbg_label=None):
-    """需給バランスセルの title 属性文字列を組み立てる。
-
-    1 行目: 買い圧 ± rv (5日/20日) — 片側欠損なら欠損側を省略
-    2 行目: 買い集め 週X 日Y — sprw_label / sprbg_label が None なら該当を省略、両方 None なら 2 行目自体を省略
-    sprw_label / sprbg_label は呼び出し側で評価有無を決められる任意フィールド
-    (個別銘柄の portfolio 一覧では「買い集め」列が別途あるため省略する)。
-    """
-    def _fmt(spr, rv, label):
-        spr_f = _to_finite_number(spr)
-        if spr_f is None:
-            return None
-        return _format_spr_rv_text(spr_f, _to_finite_number(rv), label)
-    spr_parts = [s for s in (_fmt(spr_5, rv_5, "5日"), _fmt(spr_20, rv_20, "20日")) if s]
-    lines = []
-    if spr_parts:
-        lines.append(" / ".join(spr_parts))
-    bg_parts = []
-    if sprw_label:
-        bg_parts.append("週%s" % sprw_label)
-    if sprbg_label:
-        bg_parts.append("日%s" % sprbg_label)
-    if bg_parts:
-        lines.append("買い集め " + " ".join(bg_parts))
-    return "\n".join(lines)
-
-
 def _html_market(market_db):
     """市場指標セクションのHTMLを生成する
 
@@ -2113,34 +1961,6 @@ def _html_market(market_db):
             rs_raw = db.get("rs_raw", "")
             rs_style = _rs_style(rs_raw)
 
-            # 買い圧力レシオ + 買い集め評価 (週,日) → 需給バランスセル (issue #247)
-            # 個別銘柄は price.get_spr_expr で評価しているが、指数は sell_pressure_ratio が空のため
-            # spr_20 / spr_buygagher (日次) と sell_pressure_ratio_w (週次) から直接計算する。
-            from price import step_func
-            spr_levels = [-10, -5, 0, 5, 10]
-            spr_labels = ["E", "D", "C", "B", "A"]
-            spr_20 = db.get("spr_20")
-            spr_5 = db.get("spr_5")
-            rv_20 = db.get("rv_20")
-            rv_5 = db.get("rv_5")
-            # 買い集め評価 (週次): sell_pressure_ratio_w[2] - [0] のステップ評価
-            sprw = db.get("sell_pressure_ratio_w")
-            sprw_label = None
-            if isinstance(sprw, list) and len(sprw) >= 3:
-                sprw_label = step_func(sprw[2] - sprw[0], spr_levels, spr_labels)
-            # 買い集め評価 (日次): spr_buygagher - spr_20 のステップ評価
-            spr_bg = db.get("spr_buygagher")
-            sprbg_label = None
-            if spr_20 is not None and spr_bg is not None:
-                sprbg_label = step_func(spr_bg - spr_20, spr_levels, spr_labels)
-            gauge_svg = build_spr_gauge_svg(
-                spr_20, rv_20, spr_5, rv_5, sprw_label, sprbg_label,
-            )
-            gauge_tooltip = build_spr_gauge_tooltip(
-                spr_20, rv_20, spr_5, rv_5, sprw_label, sprbg_label,
-            )
-            gauge_title_attr = ' title="%s"' % html_mod.escape(gauge_tooltip) if gauge_tooltip else ""
-
             state_class = "col-state" + (" " + state_css if state_css else "")
             state_attr = ' class="%s"' % state_class
             rows_html.append(
@@ -2151,7 +1971,6 @@ def _html_market(market_db):
                 '  <td class="col-dd%s"%s>%s</td>\n'
                 '  <td class="col-ftd">%s</td>\n'
                 '  <td%s>%s</td>\n'
-                '  <td class="col-spr spr-gauge-cell"%s>%s</td>\n'
                 '</tr>' % (
                     html_mod.escape(chart_url), html_mod.escape(market_name),
                     rs_style, rs_raw,
@@ -2159,7 +1978,6 @@ def _html_market(market_db):
                     dd_extra_cls, dd_title, html_mod.escape(dd_display),
                     html_mod.escape(ftd_rally_display),
                     state_attr, html_mod.escape(state_display),
-                    gauge_title_attr, gauge_svg,
                 )
             )
         except KeyError:
@@ -2174,7 +1992,7 @@ def _html_market(market_db):
         '<thead><tr>\n'
         '  <th>市場名</th><th class="col-rs" title="市場RS（倍率）">市場RS</th><th class="col-trend">トレンド</th>\n'
         '  <th class="col-dd">DD</th><th class="col-ftd">FTD/ラリー</th>\n'
-        '  <th class="col-state">市場状態</th><th class="col-spr">需給バランス</th>\n'
+        '  <th class="col-state">市場状態</th>\n'
         '</tr></thead>\n'
         '<tbody>'
     )

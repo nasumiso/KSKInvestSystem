@@ -283,129 +283,6 @@ def calc_avg_volume_d(price_list):
     return res
 
 
-# 計算に必要な価格データを収集
-
-
-def get_ratio_list(price_list):
-    ratio_list = []
-    buygather_list = []  # 買い集め用
-    volume_lst = [p[5] for p in price_list]
-    if len(volume_lst) > 0:
-        volume_avg = sum(volume_lst) / len(volume_lst)
-    else:
-        volume_avg = 0
-    for i, price in enumerate(price_list):
-        if i + 1 >= len(price_list):
-            break
-        # print price
-        prev = price_list[i + 1]  # 前日
-        yousen = price[4] - prev[4] > 0
-        val0 = price[1] - prev[4]  # 前日終値→始値
-        val1 = price[3] - price[1] if yousen else price[2] - price[1]  # 始値→高値or安値
-        val2 = (
-            price[2] - price[3] if yousen else price[3] - price[2]
-        )  # 高値or安値→安値or高値
-        val3 = price[4] - price[2] if yousen else price[4] - price[3]  # 安値or高値→終値
-        vals = [val0, val1, val2, val3]
-        # print yousen, vals
-        buy_count = sum([v for v in vals if v > 0])  # 買い値幅
-        sel_count = abs(sum([v for v in vals if v <= 0]))  # 売り値幅
-        # print "buy-sel:", buy_count, sel_count
-        # 5:出来高
-        buy_stock = (
-            price[5] * buy_count / (buy_count + sel_count)
-            if (buy_count + sel_count) != 0
-            else price[5] / 2
-        )
-        sel_stock = (
-            price[5] * sel_count / (buy_count + sel_count)
-            if (buy_count + sel_count) != 0
-            else price[5] / 2
-        )
-        ratio = round((float)(sel_count) / buy_count, 1) if buy_count != 0 else 0
-        volatility = sum([abs(v) for v in vals])  # ローソク足ボラティリティ
-        # print buy_count, sel_count, ratio, price[5], buy_stock, sel_stock
-        rec = [buy_stock, sel_stock, ratio, volatility]
-        ratio_list.append(rec)
-        # 平均以上の出来高なら買い集めリストに追加
-        if price[5] > volume_avg and volume_avg > 0:
-            buygather_list.append(rec)
-    return ratio_list, buygather_list
-
-
-def calc_ratio(ratio_list, day_count):
-    """買い圧力レシオの計算
-    値は買いの割合 (0〜100、50 が中立、高いほど買い優勢)。
-    Params:
-        List< [買い総数、売り総数] >
-        int
-    """
-    buy_sum = sel_sum = 0
-    for i in range(day_count):
-        try:
-            buy_sum += ratio_list[i][0]  # 0: buy_count
-            sel_sum += ratio_list[i][1]  # 1: sel_count
-        except IndexError as e:
-            log_warning(" 日付が足りないため%d日で計算します" % i)
-            break
-    log_debug("%d日 買い:%d 売り:%d" % (day_count, buy_sum, sel_sum))
-    # if buy_sum > 0:
-    # 	ratio = (sel_sum*100) / buy_sum
-    if buy_sum + sel_sum > 0:
-        ratio = (int)(100 * buy_sum / (buy_sum + sel_sum))
-    else:
-        ratio = 0
-    return ratio
-
-
-def calc_sell_pressure_ratio(price_list):
-    """買い圧力レシオの計算
-    Params:
-        price_list(list< list<int(5)> >): (日付、始値、高値、安値、終値、出来高)のリスト 日付若い順
-          20日分必要
-    Returns:
-        list< int(4) >: 20sp_ratio, 5sp_ratio, 20buygather, 20r_vol, 5r_vol(ローソク足ボラティリティ)
-    """
-    # ---- 買い圧力レシオの計算
-    ratio_list, buygather_list = get_ratio_list(price_list)
-    # print "ratio_list:", ratio_list
-    # メモ：旧式 (売り÷買い×100) では116で売り
-    DAY_L = 19
-    DAY_S = 5
-    ratios = [calc_ratio(ratio_list, DAY_L), calc_ratio(ratio_list, DAY_S)]
-    ratios.append(calc_ratio(buygather_list, len(buygather_list)))
-
-    # ---- ローソク足ボラティリティの計算
-    def calc_vola(day_count):
-        """
-        (int)->(float)
-        """
-        vol_avg = 0
-        end_avg = 0
-        for i in range(day_count):
-            try:
-                vol_avg += ratio_list[i][3]  # 1日ボラティリティ
-                end_avg += price_list[i][4]  # 終値
-            except IndexError as e:
-                log_warning(" 日付が足りないため%d日で計算します" % i)
-                break
-        vol_avg /= float(day_count)
-        end_avg /= float(day_count)
-        # print vol_avg, end_avg
-        volatility = round(100.0 * vol_avg / end_avg, 2) if end_avg > 0 else 0
-        return volatility, end_avg
-
-    volatility_l, ma_l = calc_vola(DAY_L)
-    volatility_s, ma_s = calc_vola(DAY_S)
-    log_debug(
-        "SRRレシオ(20,5):", ratios, "ボラティリティ(20,5):", volatility_l, volatility_s
-    )
-    # print "ボラ(H,L)=(%d, %s)"%(int(ma_l*(1+volatility_l/100)), int(ma_l*(1-volatility_l/100)) )
-    ratios.append(volatility_l)
-    ratios.append(volatility_s)
-    return ratios
-
-
 def parse_price_d_html_kabutan(html):
     """日次の株探価格htmlデータを解析する"""
     # ---- 日次データの作成
@@ -718,7 +595,7 @@ def _calc_daily_indicators(daily_price_list):
             カンマ区切り数値文字列、新しい日付が先頭
     Returns:
         dict: distribution_days / distribution_days_with_close / followthrough_days /
-              daily_history / direction_signal / spr_20 / spr_5 / spr_buygagher / rv_20 / rv_5
+              daily_history / direction_signal / price_log
     """
     # ---- ディストリビューション / フォロースルー候補
     distribution_day = []  # 日付のリスト (後方互換)
@@ -792,32 +669,6 @@ def _calc_daily_indicators(daily_price_list):
     # 計算前のデフォルト値として空文字を入れておく (後方互換のためフィールド自体は維持)。
     dic["direction_signal"] = ""
 
-    # ---- 買い圧力レシオ
-    def to_numeric(str):
-        if str == "－":
-            return 0
-        return int(float(str.replace(",", "")))
-
-    # 日付、始値、高値、安値、終値、前週比、前週比％、売買高
-    # ->日付、始値、高値、安値、終値、出来高
-    price_list_spr = [
-        [
-            l[0],
-            to_numeric(l[1]),
-            to_numeric(l[2]),
-            to_numeric(l[3]),
-            to_numeric(l[4]),
-            to_numeric(l[7]),
-        ]
-        for l in daily_price_list
-    ]
-    spr_20, spr_5, spr_buygagher, rv_20, rv_5 = calc_sell_pressure_ratio(price_list_spr)
-    dic["spr_20"] = spr_20
-    dic["spr_5"] = spr_5
-    dic["spr_buygagher"] = spr_buygagher
-    dic["rv_20"] = rv_20
-    dic["rv_5"] = rv_5
-
     # rs_line 計算で参照される。Kabutan/yfinance 両経路で同じ (date, int終値) 型にする
     # 20日前比較に必要な 21件 + バッファ。Kabutan HTML は元々 30 件返す
     LOG_DAY = 30
@@ -885,29 +736,6 @@ def _calc_weekly_indicators(weekly_price_list, cur_prices=[]):
         log_warning(" 10WMA乖離率計算できず")
         price_dict["price_kairi_wma10"] = 0
     log_debug("10WMA乖離率:", price_dict["price_kairi_wma10"])
-
-    # ---- 買い圧力レシオ(買い集め指数)
-    try:
-        price_list_w = [
-            [
-                p[0],
-                int(float(p[1].replace(",", ""))),
-                int(float(p[2].replace(",", ""))),
-                int(float(p[3].replace(",", ""))),
-                int(float(p[4].replace(",", ""))),
-                int(float(p[7].replace(",", ""))),
-            ]
-            for p in weekly_price_list
-        ]
-        ratio_list, buygather_list = get_ratio_list(price_list_w[:20])
-        sell20 = calc_ratio(ratio_list, 20)
-        # sell5 = calc_ratio(ratio_list, 5)
-        buy_gather = calc_ratio(buygather_list, len(buygather_list))
-        price_dict["sell_pressure_ratio_w"] = [sell20, 0, buy_gather]
-        log_debug("週次買い圧力レシオ:", price_dict["sell_pressure_ratio_w"])
-    except ValueError:
-        log_warning(" 週次買い圧力レシオ計算できず")
-        price_dict["sell_pressure_ratio_w"] = [0, 0, 0]
 
     # ---- RSを求める
     def calc_rs():
@@ -1506,7 +1334,7 @@ def get_us_index_daily(code_s, ticker_symbol, upd=UPD_INTERVAL):
         ticker_symbol: yfinanceティッカー ("^IXIC" / "^GSPC" など)
         upd: 更新レベル
     Returns:
-        dict: 日次指標 (price, distribution_days, direction_signal, spr_*, rv_* 等)
+        dict: 日次指標 (price, distribution_days, direction_signal 等)
               失敗時は空dict
     """
     cache_fname = YFINANCE_CACHE_FNAME % code_s
@@ -2104,14 +1932,7 @@ def parse_price_text_from_list(price_current, price_list):
     # 現在価格を更新
     price["price"] = price_current
     # ---- ここからprice_listを使って各種価格に伴う指標の計算
-    # ---- 買い圧力レシオとローソク足ボラティリティ
-    # 買い圧力レシオの計算
-    sell_pressure_ratio = calc_sell_pressure_ratio(price_list)
-
-    # "20日,5日(,買い集め)"のフォーマット
-    price["sell_pressure_ratio"] = sell_pressure_ratio[0:3]
-    price["stddev_volatility"] = sell_pressure_ratio[3:5]
-    # セクターの買いの優勢 (issue #616)
+    # TMF (21日 EMA, issue #616 / #617)
     price["tmf"] = calc_tmf(price_list)
 
     # 出来高
@@ -2520,35 +2341,10 @@ def get_price_data(code_s, stock={}, upd=UPD_INTERVAL):
     return parsed_data
 
 
-def get_spr_expr(sprs, sprs_w):
-    """買い圧力レシオと買い集めの文字列表現を返す
-    Params: list 0:20日SPR 1:5日SPR 2:買い集めSPR
-    Returns: str 文字列表現
-    """
-    if not sprs:
-        return ""
-    # 買い圧力レシオ
-    exprs = [str(v) for v in sprs[:2]]
-    # 買い集め
-    # 週次
-    if sprs_w:
-        diff = sprs_w[2] - sprs_w[0]
-        eval = step_func(diff, [-10, -5, 0, 5, 10], ["E", "D", "C", "B", "A"])
-        exprs.append(eval)
-    # 日次
-    if len(sprs) >= 3:
-        diff = sprs[2] - sprs[0]
-        eval = step_func(diff, [-10, -5, 0, 5, 10], ["E", "D", "C", "B", "A"])
-        exprs.append(eval)
-    sell_press = ",".join(exprs)
-    return sell_press
-
-
 def main():
     """価格データを取得、解析する"""
     # TODO: <meta http-equiv="Pragma" content="no-cache">
     # となっているとき、取れていない
-    # TODO: ローソク足ボラティリティの計算が疑問　終値の平均で割るところ
     # TODO: 1/5/20出来高変化率もほしい
     # 引数で銘柄コードを指定 (例: python price.py 6324 7203)。省略時は既定値。
     code_list = sys.argv[1:] or ["215A"]
