@@ -2907,8 +2907,9 @@ _TMF_GAUGE_WIDTH = 100
 _TMF_GAUGE_BAR_H = 14
 _TMF_GAUGE_MIN = 30.0
 _TMF_GAUGE_MAX = 70.0
-_TMF_GAUGE_GREEN = "#d4f4d4"  # 買い優勢 (固定薄緑)
-_TMF_GAUGE_RED = "#f4c7c3"    # 売り優勢 (固定薄赤)
+_TMF_GAUGE_BG = "#f0f0f0"     # 背景トラック
+_TMF_GAUGE_GREEN = "#66bb6a"  # 買い優勢 (中央50から右へ伸びる)
+_TMF_GAUGE_RED = "#e57373"    # 売り優勢 (中央50から左へ伸びる)
 
 
 def _to_finite_float(v: Any) -> Optional[float]:
@@ -2923,16 +2924,31 @@ def _to_finite_float(v: Any) -> Optional[float]:
 
 
 def build_tmf_gauge_tooltip(tmf: Any) -> str:
-    """TMF 1本バーの tooltip 文言を返す (issue #617)。欠損は空文字。"""
+    """TMF 1本バーの tooltip 文言を返す (issue #617)。欠損は空文字。
+
+    PC ホバー (SVG <title>) とスマホタップ (<td title>) の両方で同じ解説が出るよう、
+    現在値・向き・見方の目安をまとめて返す。
+    """
     tmf_f = _to_finite_float(tmf)
     if tmf_f is None:
         return ""
-    return "TMF(21日) %.1f" % tmf_f
+    if tmf_f > 50.0:
+        state = "買い優勢"
+    elif tmf_f < 50.0:
+        state = "売り優勢"
+    else:
+        state = "拮抗"
+    return (
+        "TMF(21日) %.1f — %s\n"
+        "50が中立・表示30〜70 (右へ緑=引けで買い優勢 / 左へ赤=売り押され)"
+        % (tmf_f, state)
+    )
 
 
 def build_tmf_gauge_svg(tmf: Any) -> str:
-    """21日 EMA TMF の横1本バー (50中心・表示レンジ 30〜70) を SVG で返す (issue #617)。
+    """21日 EMA TMF の中央(50)起点ダイバージングバー (表示レンジ 30〜70) を SVG で返す (issue #617)。
 
+    TMF > 50 は中央から右へ緑バー、TMF < 50 は中央から左へ赤バーを伸ばす。
     欠損・非有限は "—" を返す。30未満は左端、70超は右端にクリップし、
     <title> にはクリップ前の実数値を載せる。
     """
@@ -2941,15 +2957,26 @@ def build_tmf_gauge_svg(tmf: Any) -> str:
         return "—"
     span = _TMF_GAUGE_MAX - _TMF_GAUGE_MIN
     x = round(max(0.0, min(100.0, (tmf_f - _TMF_GAUGE_MIN) / span * _TMF_GAUGE_WIDTH)), 2)
-    right_w = round(_TMF_GAUGE_WIDTH - x, 2)
+    center = _TMF_GAUGE_WIDTH / 2.0
     title = html.escape(build_tmf_gauge_tooltip(tmf_f))
     parts = [
         '<title>%s</title>' % title,
-        '<rect x="0" y="0" width="%g" height="%d" fill="%s"/>' % (x, _TMF_GAUGE_BAR_H, _TMF_GAUGE_GREEN),
-        '<rect x="%g" y="0" width="%g" height="%d" fill="%s"/>' % (x, right_w, _TMF_GAUGE_BAR_H, _TMF_GAUGE_RED),
-        '<line x1="50" y1="0" x2="50" y2="%d" stroke="#999" stroke-width="1" stroke-dasharray="2,2"/>' % _TMF_GAUGE_BAR_H,
-        '<line x1="%g" y1="0" x2="%g" y2="%d" stroke="#555" stroke-width="2"/>' % (x, x, _TMF_GAUGE_BAR_H),
+        '<rect x="0" y="0" width="%d" height="%d" fill="%s"/>' % (_TMF_GAUGE_WIDTH, _TMF_GAUGE_BAR_H, _TMF_GAUGE_BG),
     ]
+    if x > center:
+        parts.append(
+            '<rect x="%g" y="0" width="%g" height="%d" fill="%s"/>'
+            % (center, round(x - center, 2), _TMF_GAUGE_BAR_H, _TMF_GAUGE_GREEN)
+        )
+    elif x < center:
+        parts.append(
+            '<rect x="%g" y="0" width="%g" height="%d" fill="%s"/>'
+            % (x, round(center - x, 2), _TMF_GAUGE_BAR_H, _TMF_GAUGE_RED)
+        )
+    parts.append(
+        '<line x1="%g" y1="0" x2="%g" y2="%d" stroke="#999" stroke-width="1"/>'
+        % (center, center, _TMF_GAUGE_BAR_H)
+    )
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">'
         '%s</svg>'

@@ -3416,27 +3416,30 @@ class TestBuildTrendInfoGauge:
 
 
 class TestBuildTmfGaugeForStock:
-    """個別銘柄の TMF (21日 EMA) 1本バーゲージ生成テスト (issue #617)"""
+    """個別銘柄の TMF (21日 EMA) 中央起点ダイバージングバー生成テスト (issue #617)"""
 
     @pytest.mark.parametrize(
-        "tmf, expected_x, expected_tooltip",
+        "tmf, expected_bar, expected_head",
         [
-            (50.0, "50", "TMF(21日) 50.0"),       # 中央
-            (60.0, "75", "TMF(21日) 60.0"),       # 30〜70レンジで 75%
-            (20.0, "0", "TMF(21日) 20.0"),        # 30未満は左端クリップ・tooltipは実数値
-            (85.5, "100", "TMF(21日) 85.5"),      # 70超は右端クリップ・tooltipは実数値
+            (50.0, None, "TMF(21日) 50.0 — 拮抗"),  # 中央: 偏りなし (背景トラック + 中央線のみ)
+            (60.0, '<rect x="50" y="0" width="25" height="14" fill="#66bb6a"/>', "TMF(21日) 60.0 — 買い優勢"),
+            (20.0, '<rect x="0" y="0" width="50" height="14" fill="#e57373"/>', "TMF(21日) 20.0 — 売り優勢"),   # 30未満は左端クリップ
+            (85.5, '<rect x="50" y="0" width="50" height="14" fill="#66bb6a"/>', "TMF(21日) 85.5 — 買い優勢"),  # 70超は右端クリップ
         ],
     )
-    def test_renders_single_bar_and_clips_range(self, tmf, expected_x, expected_tooltip):
+    def test_renders_diverging_bar_and_clips_range(self, tmf, expected_bar, expected_head):
         gauge = helpers._build_tmf_gauge_for_stock({"tmf": tmf})
         svg = gauge["svg"]
         assert svg.startswith("<svg")
-        assert svg.count("<rect") == 2
-        assert "#d4f4d4" in svg and "#f4c7c3" in svg
-        assert f'x1="{expected_x}" y1="0" x2="{expected_x}" y2="14" stroke="#555" stroke-width="2"' in svg
+        assert 'fill="#f0f0f0"' in svg
         assert 'x1="50" y1="0" x2="50" y2="14"' in svg
-        assert expected_tooltip in svg
-        assert gauge["tooltip"] == expected_tooltip
+        if expected_bar is None:
+            assert svg.count("<rect") == 1
+        else:
+            assert svg.count("<rect") == 2
+            assert expected_bar in svg
+        assert expected_head in svg
+        assert gauge["tooltip"].startswith(expected_head + "\n")
 
     @pytest.mark.parametrize("stock", [{}, {"tmf": None}, {"tmf": float("nan")}, {"tmf": float("inf")}, {"tmf": True}])
     def test_missing_or_invalid_returns_em_dash(self, stock):

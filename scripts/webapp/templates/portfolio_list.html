@@ -543,7 +543,7 @@
          セル側 tooltip はタグが出ている理由 (実際の値) を出すため凡例はここに集約 #}
       <th data-tap-explain data-page="1" title="自動判定タグ。&#10;{{ tag_descriptions.values()|join('\n') }}">タグ</th>
       <th data-tap-explain data-page="1" title="ポ/ブ記号。各銘柄の説明に発生日付を含む signal 全文">シグナル</th>
-      <th data-tap-explain data-page="1" title="21日 EMA の TMF (50が中立、表示レンジ30〜70)。左=緑(買い優勢) / 右=赤(売り優勢)。同じチャート位置の銘柄を比べるときの、引けの需給の質の補助確認">需給バランス</th>
+      <th data-tap-explain data-page="1" title="21日 EMA の TMF (Twiggs Money Flow、0〜100、50が中立)&#10;何を測るか: 過去21日の「引け値の位置 (高値引け/安値引け) × 出来高」&#10;バーの見方 (表示レンジ 30〜70):&#10;  右へ緑 = 買い優勢 (50超、70以上で右端)&#10;  左へ赤 = 売り優勢 (50未満、30以下で左端)&#10;  中央線のみ = 拮抗 (50) / — = 未算出&#10;使いどころ: 売買トリガーにはせず、同じチャート位置の銘柄を比べるときの引けの需給の質 (下ヒゲ買い吸収 vs 上ヒゲ売り押され) の補助確認">需給バランス</th>
       <th data-page="1">時価総額</th>
       <th data-page="2">更新日</th>
       <th data-page="2">ステージ</th>
