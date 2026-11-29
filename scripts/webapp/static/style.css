@@ -842,7 +842,7 @@ button.stock-name-prev-edit { width: auto; margin: 0 0 0 0.3em; padding: 0; bord
 .tap-explanation { text-decoration: underline dotted; text-underline-offset: 3px; }
 #metric-explanation {
   position: fixed;
-  inset: auto 1rem 1rem auto;
+  inset: auto auto 1rem 1rem;
   width: min(34rem, calc(100vw - 2rem));
   max-height: 60vh;
   overflow: auto;
