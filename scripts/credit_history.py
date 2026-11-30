@@ -234,15 +234,17 @@ def chart_rows(code_s: str, closes: Dict[str, float], splits: List[Tuple[str, fl
     """チャート一覧の週足 (#585) 用に、週ごとの信用残を古い順に返す。無ければ空。
 
     評価損益率は信用残と同じ日の終値でしか計算しない。終値 ({日付: 今の分割の基準の終値}) は
-    closes (日足) > kabutan 日次 > fallback_closes (週足の終値を金曜に当てたもの) の順に使う。
-    kabutan の終値は取った日 (fetched) の時点で分割調整済みなので、それより後の分割だけ
-    比率で割って今の基準に直す。
+    kabutan 日次 > closes (日足) > fallback_closes (週足の終値を金曜に当てたもの) の順に使う。
+    買残金額と基準をそろえるため、配当で調整していない kabutan を先にする (yfinance の
+    キャッシュは配当も調整している)。kabutan の終値は取った日 (fetched) の時点で
+    分割調整済みなので、それより後の分割だけ比率で割って今の基準に直す。
     """
     kabutan = load_kabutan(code_s)
     jpx_daily = load_jpx_daily(code_s)
     if not kabutan and not jpx_daily:
         return []
     merged: Dict[str, float] = dict(fallback_closes or {})
+    merged.update(closes)
     if kabutan:
         later = 1.0
         for day, ratio in splits:
@@ -253,7 +255,6 @@ def chart_rows(code_s: str, closes: Dict[str, float], splits: List[Tuple[str, fl
         for row in kabutan["daily"]["rows"]:
             if row[i_close]:
                 merged[row[0]] = row[i_close] / later
-    merged.update(closes)
     return weekly_rows(kabutan, jpx_daily, merged, splits)
 
 

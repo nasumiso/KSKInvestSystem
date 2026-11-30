@@ -4865,7 +4865,9 @@ def _weekly_chart_fixture(monkeypatch, splits):
     bars = [{"date": d, "o": 100.0, "h": 110.0, "l": 90.0, "c": 100.0 + i, "v": 1000.0}
             for i, d in enumerate(mondays)]
     monkeypatch.setattr(weekly_chart, "_read_weekly_bars", lambda c: bars)
-    monkeypatch.setattr(weekly_chart, "_read_daily_closes", lambda c: {"2026-12-01": 120.0})
+    # 9/25 の日足は配当調整で kabutan (101) より低い。評価損益率は kabutan を使う
+    monkeypatch.setattr(weekly_chart, "_read_daily_closes",
+                        lambda c: {"2026-09-25": 99.0, "2026-12-01": 120.0})
     monkeypatch.setattr(price, "load_weekly_splits", lambda c: splits)
     monkeypatch.setattr(helpers, "_episode_kessan_events", lambda *a: [])
     daily_cols = ["date", "close", "change_pct", "sell_shares", "sell_amount",

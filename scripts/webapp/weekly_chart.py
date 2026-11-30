@@ -82,8 +82,8 @@ def _week_key(d: date) -> tuple:
 def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
     """チャート1銘柄分のデータ。週足が MIN_WEEKS 本に満たなければ None。
 
-    評価損益率は信用残と同じ日の終値でしか計算しない (#612 の定義)。終値は日足キャッシュ、
-    kabutan 日次、週足キャッシュの終値をその週の金曜に当てたもの (金曜が休日の週は欠ける) の順。
+    評価損益率は信用残と同じ日の終値でしか計算しない (#612 の定義)。終値は kabutan 日次 (配当未調整)、
+    日足キャッシュ、週足キャッシュの終値をその週の金曜に当てたもの (金曜が休日の週は欠ける) の順。
     """
     import credit_history
     import price
