@@ -211,7 +211,7 @@
     function weekLegend(w) {
       return '<div><span class="wk-k">週末 ' + mdOf(w.date, 4, false) + '</span> 終値 <b>' + fmtNum(w.c) + '</b>'
         + swatch('#e90') + '10週 ' + fmtNum(w.ma10) + swatch('#090') + '30週 ' + fmtNum(w.ma30)
-        + swatch('#909') + '40週 ' + fmtNum(w.ma40) + swatch('#333', true) + '平均建値 ' + fmtNum(w.avg_cost) + '</div>'
+        + swatch('#909') + '40週 ' + fmtNum(w.ma40) + swatch('#333', true) + '買い方の平均建値 ' + fmtNum(w.avg_cost) + '</div>'
         + '<div>' + swatch('#c0392b') + '買残 ' + fmtShares(w.buy) + swatch('#2c6fa0') + '売残 ' + fmtShares(w.sell)
         + ' 倍率 ' + (w.ratio == null ? '—' : w.ratio.toFixed(1))
         + swatch('#b8860b') + '評価損益率 <b>' + fmtRate(w.eval_rate) + '</b></div>';
