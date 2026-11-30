@@ -2276,22 +2276,37 @@ class TestFormatTagsTooltip:
 
     # tooltip の理由は make_signal が判定時点で書き出すので、表示側だけでなく
     # 判定側を通して「タグが出た条件と文言が一致するか」まで検証する。
-    def test_tooltip_matches_make_signal_decision(self):
-        from make_stock_db import make_signal
-
-        # 理由を持たないタグ (押) は tooltip に行が出ない
-        stock = {"pullback_20": "○", "access_date_price": _dt.datetime.now(), "trend_template": []}
-        reasons = {}
-        _signal, tags = make_signal(stock, reasons=reasons)
-        assert tags == ["押"]
-        assert helpers._format_tags_tooltip(reasons) == ""
+    @pytest.mark.parametrize(
+        "tags, reasons, include_monthly, expected_parts, excluded_parts",
+        [
+            # 理由を持たないタグ (押/早売) も TAG_DESCRIPTIONS の説明が出る
+            (["押", "早売"], {}, False,
+             [helpers.TAG_DESCRIPTIONS["押"], helpers.TAG_DESCRIPTIONS["早売"]], []),
+            # new_high 由来の結合トークン (直最) は個別の説明へ展開する
+            (["直最"], {}, False,
+             [helpers.TAG_DESCRIPTIONS["直"], helpers.TAG_DESCRIPTIONS["最"]], []),
+            # 複数まとめ理由 (高/出) は説明に加えて掲載日行も残す
+            (["高", "出"], {"高/出": "株探リスト掲載 2026-11-30"}, False,
+             [helpers.TAG_DESCRIPTIONS["高"], helpers.TAG_DESCRIPTIONS["出"],
+              "高/出: 株探リスト掲載 2026-11-30"], []),
+            # 月足タグは include_monthly=False (一覧) では除外、True (詳細) では含める
+            (["押", "月破"], {}, False,
+             [helpers.TAG_DESCRIPTIONS["押"]], ["月破:"]),
+            (["押", "月破"], {}, True,
+             [helpers.TAG_DESCRIPTIONS["押"], helpers.MONTHLY_TAG_DESCRIPTIONS["月破"]], []),
+        ],
+    )
+    def test_format_tags_tooltip_expands_descriptions(
+        self, tags, reasons, include_monthly, expected_parts, excluded_parts,
+    ):
+        tip = helpers._format_tags_tooltip(reasons, tags=tags, include_monthly=include_monthly)
+        for part in expected_parts:
+            assert part in tip
+        for part in excluded_parts:
+            assert part not in tip
 
     def test_rank_jump_reason_shows_actual_compared_date(self):
-        """昇の比較相手は「5日以上前の最初のログ」なので、実日付を出す。
-
-        get_rank_log(.., 5) はちょうど5日前とは限らず、ログが飛ぶと7日前等になる。
-        「5日前」固定表記だと誤った比較期間を伝えるため日付で出す (PR #413 レビュー)。
-        """
+        """昇の比較相手は「5日以上前の最初のログ」なので、説明に実日付を併記する。"""
         from make_stock_db import make_signal, recent_weekday
 
         latest = recent_weekday(_dt.datetime.today())
@@ -2305,9 +2320,25 @@ class TestFormatTagsTooltip:
         reasons = {}
         _signal, tags = make_signal(stock, reasons=reasons)
         assert tags == ["昇"]
-        assert helpers._format_tags_tooltip(reasons) == (
-            "昇: 順位 200位(%s) → 50位" % old_day.strftime("%m/%d")
+        assert helpers._format_tags_tooltip(reasons, tags=tags) == (
+            "%s (順位 200位(%s) → 50位)"
+            % (helpers.TAG_DESCRIPTIONS["昇"], old_day.strftime("%m/%d"))
         )
+
+    def test_extract_indicators_populates_readable_tag_and_signal_tooltips(self):
+        """一覧用の抽出結果に早売の説明と人間向けシグナル tooltip が入る。"""
+        now = _dt.datetime.now()
+        po_day = (now - _dt.timedelta(days=1)).strftime("%m/%d")
+        stock = {
+            "ma10_break_confirmed": True,
+            "pocket_pivot": [f"{po_day},0"],
+            "trend_template": [],
+            "access_date_price": now,
+            "rs_raw": 0.5,
+        }
+        ind = helpers._extract_indicators_for_portfolio(stock)
+        assert helpers.TAG_DESCRIPTIONS["早売"] in ind["tags_tooltip"]
+        assert "押し目買い圧" in ind["signal_full"]
 
     @pytest.mark.parametrize(
         "tags, expected_tags, expected_monthly",

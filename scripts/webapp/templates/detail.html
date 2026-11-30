@@ -322,6 +322,8 @@
   <summary><strong>現在の調査材料</strong></summary>
   <div class="current-research-body">
     {% set label_tips = {
+      'タグ': '自動判定タグ。\n' ~ (tag_descriptions.values()|join('\n')) ~ '\n' ~ (monthly_tag_descriptions.values()|join('\n')),
+      'シグナル': '売買・防衛シグナル。\n' ~ (signal_descriptions.values()|join('\n')),
       '順位': '全銘柄を総合スコアで並べた順位（1が最上位）。括弧内は並べた日',
       '過去': '前回・5日以上前からの順位の変化（↑は上昇）。括弧内は同じ期間の株価騰落率（%）',
       'RSスコア': '先頭はRSスコア（0〜100、株価基準日の時点の値）。小数点の後はRSライン（対TOPIX）の20日平均/5日平均からの乖離率（%）',
@@ -334,6 +336,8 @@
         {% if label %}<span class="cr-label"{% if label in label_tips %} title="{{ label_tips[label] }}"{% endif %}>{{ label }}</span>{% endif %}
         {% if label == 'シグナル' and signal_display and signal_display.tooltip %}
         <span class="cr-value" title="{{ signal_display.tooltip }}" style="cursor:help;">{{ value if value else '—' }}</span>
+        {% elif label == 'タグ' and tags_tooltip %}
+        <span class="cr-value" title="{{ tags_tooltip }}" style="cursor:help;">{{ value if value else '—' }}</span>
         {% else %}
         <span class="cr-value">{{ value if value else '—' }}</span>
         {% endif %}

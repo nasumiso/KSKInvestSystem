@@ -245,12 +245,19 @@ def stock_detail(code_s: str):
     except Exception:  # noqa: BLE001
         current_research = None
 
-    # issue #253: シグナルセルの tooltip + 背景色
-    from webapp.helpers import _build_signal_display  # 遅延 import
+    # issue #253: シグナルセルの tooltip + 背景色 / タグセルの tooltip
+    from webapp.helpers import (  # 遅延 import
+        MONTHLY_TAG_DESCRIPTIONS,
+        SIGNAL_DESCRIPTIONS,
+        TAG_DESCRIPTIONS,
+        _build_signal_display,
+        build_tags_tooltip_for_stock,
+    )
     try:
         signal_display = _build_signal_display(stock)
     except Exception:  # noqa: BLE001
         signal_display = {"tooltip": "", "style": ""}
+    tags_tooltip = build_tags_tooltip_for_stock(stock)
 
     # issue #172: 振り返りセクション用アクションログ (除外・削除済みでもログは表示する)
     action_logs = list(reversed(ps.list_action_logs(code_s)))
@@ -283,6 +290,10 @@ def stock_detail(code_s: str):
         gyoutai_themes_max_slots=ps.GYOUTAI_THEMES_MAX_SLOTS,
         current_research=current_research,
         signal_display=signal_display,
+        tags_tooltip=tags_tooltip,
+        tag_descriptions=TAG_DESCRIPTIONS,
+        monthly_tag_descriptions=MONTHLY_TAG_DESCRIPTIONS,
+        signal_descriptions=SIGNAL_DESCRIPTIONS,
         gyoutai_themes_unset=gyoutai_themes_unset,
         has_business_text=has_business_text,
         action_logs=action_logs,
