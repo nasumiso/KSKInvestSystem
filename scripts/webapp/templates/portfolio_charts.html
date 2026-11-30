@@ -2,8 +2,9 @@
 {% block title %}チャート一覧 - Shintakane Research{% endblock %}
 
 {% block content %}
-{# issue #231: ポートフォリオ銘柄を 2x2 株探 iframe でザッと一覧確認するモード。
-   ページ送り・足切替はクライアント JS で完結 (全銘柄を JSON で埋め込み)。 #}
+{# issue #231: ポートフォリオ銘柄を左右2銘柄でザッと一覧確認するモード。
+   チャートは自前の週足 (issue #585)。銘柄ごとに /portfolio/charts/weekly/<code> の断片を取りに行く。
+   ページ送りはクライアント JS で完結 (全銘柄を JSON で埋め込み)。 #}
 <style>
   /* ヘッダバーぶんを除いた高さに 2x2 グリッドをフィットさせる */
   .charts-bar {
@@ -13,11 +14,10 @@
     font-size: 0.9em;
   }
   .charts-bar a, .charts-bar button { margin: 0; }
-  .charts-bar .tf-btn, .charts-bar .nav-btn {
+  .charts-bar .nav-btn {
     padding: 0.2em 0.7em; font-size: 0.9em; border: 1px solid #bbb;
     background: #fff; color: #333; border-radius: 3px; cursor: pointer;
   }
-  .charts-bar .tf-btn.active { background: #2b6cb0; color: #fff; border-color: #2b6cb0; }
   .charts-count { color: #555; }
   .charts-grid {
     display: grid;
@@ -84,26 +84,15 @@
   .chart-cell.placeholder .chart-cell-header .stage-llm,
   .chart-cell.placeholder .chart-cell-header .stage-keep,
   .chart-cell.placeholder .chart-cell-header .chart-struct { display: none; }
-  /* 株探チャートページは上部にヘッダ・広告・銘柄サマリー、下部に注釈・広告バナーが
-     乗るフルページ。iframe を窓 (.chart-viewport) でクリップし、--chart-offset 分だけ
-     上にずらしてチャート本体だけを見せる。窓の高さ (--chart-window-h) でチャート下端
-     より先 (バナー等) を隠す。--chart-iframe-h は iframe 自体の描画高さ (固定)。 */
-  .chart-viewport {
-    position: relative; overflow: hidden;
-    height: var(--chart-window-h);
-    --chart-offset: 524px;
-    --chart-offset-x: 135px;
-    --chart-window-h: 555px;
-    --chart-iframe-w: 1100px;
-    --chart-iframe-h: 1400px;
-  }
-  .chart-viewport iframe {
-    position: absolute;
-    top: calc(-1 * var(--chart-offset));
-    left: calc(-1 * var(--chart-offset-x));
-    width: var(--chart-iframe-w); height: var(--chart-iframe-h);
-    border: 0;
-  }
+  /* 自前の週足 (issue #585)。凡例とホバーは埋め込みの JSON から JS で書く */
+  .weekly-chart { padding: 2px 6px 4px; font-size: 0.85em; }
+  .weekly-chart .wk-legend { line-height: 1.55; color: #333; min-height: 3.1em; }
+  .weekly-chart .wk-sw { display: inline-block; width: 14px; vertical-align: middle; margin: 0 2px 0 6px; }
+  .weekly-chart .wk-k { color: #666; }
+  .weekly-chart .wk-latest { color: #555; }
+  .weekly-chart .wk-warn { color: #a60; background: #fff3d6; padding: 0 4px; border-radius: 3px; cursor: help; }
+  .weekly-chart .wk-svg { width: 100%; height: auto; display: block; }
+  .weekly-chart .wk-note { color: #888; padding: 1em; }
   .chart-cell.placeholder { background: #fafbfc; }
   .chart-cell.placeholder .chart-cell-header { visibility: hidden; }
 </style>
@@ -118,11 +107,6 @@
 {% else %}
 <div class="charts-bar">
   <span class="charts-count" id="charts-count"></span>
-  <span>
-    <button type="button" class="tf-btn" data-tf="d">日足</button>
-    <button type="button" class="tf-btn active" data-tf="w">週足</button>
-    <button type="button" class="tf-btn" data-tf="m">月足</button>
-  </span>
   <span>
     <button type="button" class="nav-btn" id="prev-btn">← 前</button>
     <button type="button" class="nav-btn" id="next-btn">次 →</button>
@@ -175,9 +159,7 @@
       </span>
       <span class="cell-tags" title="自動判定タグ (参考表示)"></span>
     </div>
-    <div class="chart-viewport">
-      <iframe scrolling="no" tabindex="-1"></iframe>
-    </div>
+    <div class="weekly-chart"></div>
   </div>
   {% endfor %}
 </div>
@@ -189,11 +171,8 @@
     var total = STOCKS.length;
     var totalPages = Math.ceil(total / PER_PAGE);
     var page = 0;        // 0 始まり
-    var timeframe = 'w'; // 日足 d / 週足 w / 月足 m
     var renderVersion = 0;
     var focusRequest = 0;
-    // 株探チャートの足切替は ashi= パラメータ (1=日足 / 2=週足 / 3=月足)。
-    var ASHI = { d: 1, w: 2, m: 3 };
 
     var cells = Array.prototype.slice.call(document.querySelectorAll('.chart-cell'));
     var gridEl = document.querySelector('.charts-grid');
@@ -212,6 +191,89 @@
       el.setAttribute('style', styleText || '');
     }
 
+    // ----- 自前の週足 (issue #585) -----
+    var WEEKDAYS = '日月火水木金土';
+    function fmtNum(v) { return v == null ? '—' : Math.round(v).toLocaleString('ja-JP'); }
+    function fmtShares(v) {
+      if (v == null) return '—';
+      return v >= 1e8 ? (v / 1e8).toFixed(1) + '億株' : Math.round(v / 1e4).toLocaleString('ja-JP') + '万株';
+    }
+    function fmtRate(v) { return v == null ? '—' : (v >= 0 ? '+' : '') + (v * 100).toFixed(1) + '%'; }
+    function mdOf(iso, addDays, withDow) {
+      var p = iso.split('-');
+      var d = new Date(+p[0], +p[1] - 1, +p[2] + addDays);
+      return (d.getMonth() + 1) + '/' + d.getDate() + (withDow ? '(' + WEEKDAYS[d.getDay()] + ')' : '');
+    }
+    function swatch(color, dashed) {
+      return '<span class="wk-sw" style="border-top:2px ' + (dashed ? 'dashed' : 'solid') + ' ' + color + '"></span>';
+    }
+    // 凡例は週末の値 (週足の月曜ラベル + 4日 = 金曜で表示)
+    function weekLegend(w) {
+      return '<div><span class="wk-k">週末 ' + mdOf(w.date, 4, false) + '</span> 終値 <b>' + fmtNum(w.c) + '</b>'
+        + swatch('#e90') + '10週 ' + fmtNum(w.ma10) + swatch('#090') + '30週 ' + fmtNum(w.ma30)
+        + swatch('#909') + '40週 ' + fmtNum(w.ma40) + swatch('#333', true) + '買い方の平均建値 ' + fmtNum(w.avg_cost) + '</div>'
+        + '<div>' + swatch('#c0392b') + '買残 ' + fmtShares(w.buy) + swatch('#2c6fa0') + '売残 ' + fmtShares(w.sell)
+        + ' 倍率 ' + (w.ratio == null ? '—' : w.ratio.toFixed(1))
+        + swatch('#b8860b') + '評価損益率 <b>' + fmtRate(w.eval_rate) + '</b></div>';
+    }
+    // 週の途中の最新値は、週末の凡例と分けて日付を付けて出す
+    function latestLegend(data) {
+      var x = data.latest, parts = [];
+      if (x && x.date) parts.push(mdOf(x.date, 0, true) + ' 終値 ' + fmtNum(x.close));
+      if (x && x.credit_date) {
+        parts.push('信用 ' + mdOf(x.credit_date, 0, true) + ' 買残 ' + fmtShares(x.buy) + ' 売残 '
+          + fmtShares(x.sell) + ' 評価損益率 ' + fmtRate(x.eval_rate));
+      }
+      var html = parts.length ? '<span class="wk-k">最新</span> ' + parts.join(' / ') : '';
+      if (!data.splits_known) {
+        html += ' <span class="wk-warn" title="週足キャッシュに分割の記録がまだ無い (次に週足を取り直すと入る)。分割があった銘柄は信用残の線に段差が出る">分割未確認</span>';
+      }
+      return html ? '<div class="wk-latest">' + html + '</div>' : '';
+    }
+    function setupWeeklyChart(box) {
+      var dataEl = box.querySelector('.wk-data');
+      var svg = box.querySelector('.wk-svg');
+      if (!dataEl || !svg) return;
+      var data = JSON.parse(dataEl.textContent);
+      var weeks = data.weeks, last = weeks.length - 1;
+      var legend = box.querySelector('.wk-legend');
+      var cursor = svg.querySelector('.wk-cursor');
+      var hover = svg.querySelector('.wk-hover');
+      var left = parseFloat(svg.dataset.left), step = parseFloat(svg.dataset.step);
+      var tail = latestLegend(data);
+      function show(i) { legend.innerHTML = weekLegend(weeks[i]) + tail; }
+      show(last);
+      hover.addEventListener('mousemove', function (e) {
+        var pt = svg.createSVGPoint();
+        pt.x = e.clientX; pt.y = e.clientY;
+        var p = pt.matrixTransform(svg.getScreenCTM().inverse());
+        var i = Math.max(0, Math.min(last, Math.floor((p.x - left) / step)));
+        var x = left + (i + 0.5) * step;
+        cursor.setAttribute('x1', x);
+        cursor.setAttribute('x2', x);
+        cursor.setAttribute('visibility', 'visible');
+        show(i);
+      });
+      hover.addEventListener('mouseleave', function () {
+        cursor.setAttribute('visibility', 'hidden');
+        show(last);
+      });
+    }
+    function loadWeeklyChart(cell, code, version) {
+      var box = cell.querySelector('.weekly-chart');
+      box.innerHTML = '<div class="wk-note">読み込み中…</div>';
+      fetch('/portfolio/charts/weekly/' + encodeURIComponent(code))
+        .then(function (r) { return r.text(); })
+        .then(function (text) {
+          if (version !== renderVersion) return;  // ページを送った後に届いた古い応答は捨てる
+          box.innerHTML = text;
+          setupWeeklyChart(box);
+        })
+        .catch(function () {
+          if (version === renderVersion) box.innerHTML = '<div class="wk-note">週足を読み込めませんでした。</div>';
+        });
+    }
+
     function render() {
       renderVersion++;
       focusRequest++;
@@ -219,7 +281,6 @@
       for (var i = 0; i < PER_PAGE; i++) {
         var cell = cells[i];
         cell.stageSave = null;
-        var iframe = cell.querySelector('iframe');
         var nameLink = cell.querySelector('.name');
         var kabuLink = cell.querySelector('.kabu');
         var stageBox = cell.querySelector('.stage-struct');
@@ -235,7 +296,7 @@
           // ページ末尾の 1 件不足: 空セルをプレースホルダー表示 (グリッド維持)
           cell.classList.add('placeholder');
           cell.removeAttribute('data-code');
-          iframe.src = 'about:blank';
+          cell.querySelector('.weekly-chart').innerHTML = '';
           nameLink.textContent = '';
           nameLink.removeAttribute('href');
           kabuLink.textContent = '';
@@ -245,7 +306,7 @@
         cell.classList.remove('placeholder');
         cell.dataset.code = s.code_s;  // 編集 AJAX の対象銘柄
         var code = encodeURIComponent(s.code_s);
-        iframe.src = 'https://kabutan.jp/stock/chart?code=' + code + '&ashi=' + ASHI[timeframe];
+        loadWeeklyChart(cell, s.code_s, renderVersion);
         kabuLink.textContent = s.code_s;
         nameLink.textContent = s.stock_name;
         nameLink.href = '/stock/' + code + '?return_to=' + encodeURIComponent({{ listing_return_url()|tojson }});
@@ -313,19 +374,8 @@
     function goPrev() { if (page > 0) { page--; render(); focusChartShortcuts(); } }
     function goNext() { if (page < totalPages - 1) { page++; render(); focusChartShortcuts(); } }
 
-    function setTimeframe(tf) {
-      timeframe = tf;
-      document.querySelectorAll('.tf-btn').forEach(function (b) {
-        b.classList.toggle('active', b.dataset.tf === tf);
-      });
-      render();
-    }
-
     document.getElementById('prev-btn').addEventListener('click', goPrev);
     document.getElementById('next-btn').addEventListener('click', goNext);
-    document.querySelectorAll('.tf-btn').forEach(function (b) {
-      b.addEventListener('click', function () { setTimeframe(b.dataset.tf); });
-    });
 
     // キーボードショートカット: ← / → (J / K)。入力欄フォーカス中は無効。
     document.addEventListener('keydown', function (e) {
@@ -337,10 +387,6 @@
       else if (e.key === 'ArrowRight' || e.key === 'j' || e.key === 'J') { e.preventDefault(); goNext(); }
     });
 
-    cells.forEach(function (cell) {
-      var iframe = cell.querySelector('iframe');
-      if (iframe) iframe.addEventListener('load', focusChartShortcuts);
-    });
 
     // ----- stage / 更新日 / 需給チャートの inline 編集 (portfolio 一覧と同仕様、issue #231 / #344) -----
     function todayMD() {
