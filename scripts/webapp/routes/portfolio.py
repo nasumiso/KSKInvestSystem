@@ -39,6 +39,7 @@ import stage_llm
 from ks_util import DATA_DIR, get_price_day
 from webapp.helpers import (
     MONTHLY_TAG_DESCRIPTIONS,
+    SIGNAL_DESCRIPTIONS,
     TAG_DESCRIPTIONS,
     THEME_SUMMARY_SORT_FIELDS,
     _parse_research_update_md,
@@ -1527,6 +1528,7 @@ def dashboard():
         chart_state_options=ps.CHART_STATE_OPTIONS,
         monthly_tag_descriptions=MONTHLY_TAG_DESCRIPTIONS,
         tag_descriptions=TAG_DESCRIPTIONS,
+        signal_descriptions=SIGNAL_DESCRIPTIONS,
         hold_summary=hold_summary,
     )
 
@@ -1581,6 +1583,7 @@ def charts():
             "stage_struct": _parse_stage_value((r.get("memo") or {}).get("stage") or ""),
             "jukyu_chart_struct": _parse_chart_value((r.get("memo") or {}).get("jukyu_chart") or ""),
             "tags": r.get("tags") or "",
+            "tags_tooltip": r.get("tags_tooltip") or "",
             "stage_llm": _stage_llm_view(r.get("memo") or {}, llm_map.get(r["code_s"])),
         }
         for r in rows

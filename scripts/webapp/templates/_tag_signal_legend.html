@@ -1,0 +1,23 @@
+{# タグ・シグナル・月足タグの折りたたみ凡例 (初期は閉じる)。
+   文言の出典は helpers.py の TAG_DESCRIPTIONS / SIGNAL_DESCRIPTIONS / MONTHLY_TAG_DESCRIPTIONS のみ。 #}
+{%- macro legend_items(desc_map) -%}
+  {%- for key, full in desc_map.items() -%}
+    {%- set body = full.split(': ', 1)[1] if ': ' in full else full -%}
+    <li><b>{{ key }}</b>: {{ body }}</li>
+  {%- endfor -%}
+{%- endmacro -%}
+<details style="margin:0 0 0.4em;font-size:0.75em;color:#555;">
+  <summary style="cursor:pointer;color:#666;">タグ・シグナル凡例</summary>
+  <div style="margin:0.35em 0 0.2em;padding:0.45em 0.7em;background:#fafafa;border:1px solid #e0e0e0;border-radius:5px;display:flex;flex-wrap:wrap;gap:0.8em 1.8em;line-height:1.55;">
+    <div style="min-width:18em;flex:1;">
+      <div><b>タグ</b></div>
+      <ul style="margin:0.15em 0 0;padding-left:1.3em;">{{ legend_items(tag_descriptions) }}</ul>
+    </div>
+    <div style="min-width:18em;flex:1;">
+      <div><b>シグナル</b></div>
+      <ul style="margin:0.15em 0 0;padding-left:1.3em;">{{ legend_items(signal_descriptions) }}</ul>
+      <div style="margin-top:0.4em;"><b>月足</b> (メモタブ)</div>
+      <ul style="margin:0.15em 0 0;padding-left:1.3em;">{{ legend_items(monthly_tag_descriptions) }}</ul>
+    </div>
+  </div>
+</details>

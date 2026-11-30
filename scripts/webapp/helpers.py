@@ -2724,8 +2724,7 @@ def _format_monthly_tag(tags=None) -> str:
     return "—"
 
 
-# タグ列ヘッダの凡例 (issue #53 の月足列と同じく、種別の意味はヘッダに集約する)。
-# セル側の tooltip は「そのタグが出ている理由」を実際の値で出すため、ここは説明のみ。
+# タグ列ヘッダ・セル tooltip・凡例で共有する説明文。
 # タグ種別は make_stock_db.make_signal() が返すものと対応。
 TAG_DESCRIPTIONS = {
     "新": "新: 1年以上前の高値から5%以内",
@@ -2740,15 +2739,96 @@ TAG_DESCRIPTIONS = {
     "昇": "昇: 順位が5日比で30%以上上昇",
 }
 
+# シグナル列ヘッダ・凡例で共有する説明文 (買い・注目系と防衛・出口系)。
+# 種別は make_stock_db.extract_signals() および exit_line.evaluate_exit_signal() と対応。
+SIGNAL_DESCRIPTIONS = {
+    "ポ": "ポ: ポケットピボット (MA10/25付近で直近10日の下落日最大出来高を上回る上昇)",
+    "ブ": "ブ: ブレイクアウト (週足ステージ2・52週範囲内で出来高1.5倍以上またはS高の20日高値上抜け)",
+    "ブ+": "ブ+: 強いブレイクアウト (ブのうち直前10日値幅10%未満かつ出来高2倍以上)",
+    "週ブ": "週ブ: 出来高閑散(dry up)→5日間の出来高拡大→20日高値上抜け",
+    "防": "防: 防衛線割れ確定 (損切りライン割れ、または戦略MAのviolation確定)",
+    "防予": "防予: 防衛線割れ予兆 (戦略MA割れ中・A日安値割れ未確定)",
+    "防歴": "防歴: 今の保有サイクル内で過去に「防」が出た履歴あり",
+}
 
-def _format_tags_tooltip(reasons: Dict[str, str]) -> str:
-    """portfolio 一覧のタグ列 tooltip 文言を返す。
 
-    タグ種別の説明は列ヘッダ (TAG_DESCRIPTIONS) に集約済みなので、ここは
-    make_signal が判定時点で書き出した「タグが出ている理由」を並べるだけ。
-    理由を持たないタグ (新/直/最/押/早売) は行ごと出ない。
+def _expand_tag_keys(tags, include_monthly: bool = False):
+    """make_signal の tags リストを説明辞書で引ける個別キー列へ展開する。
+
+    new_high 由来は "新最" / "直最" のように結合されるため1文字ずつ分解する。
     """
-    return "\n".join(f"{tag}: {reason}" for tag, reason in (reasons or {}).items())
+    desc_keys = set(TAG_DESCRIPTIONS) | (
+        set(MONTHLY_TAG_DESCRIPTIONS) if include_monthly else set()
+    )
+    keys = []
+    for raw in (tags or []):
+        if not raw:
+            continue
+        if not include_monthly and raw in MONTHLY_TAGS:
+            continue
+        if raw in desc_keys:
+            candidates = [raw]
+        elif all(ch in TAG_DESCRIPTIONS for ch in raw):
+            candidates = list(raw)
+        else:
+            candidates = [raw]
+        for k in candidates:
+            if k not in keys:
+                keys.append(k)
+    return keys
+
+
+def _format_tags_tooltip(
+    reasons: Dict[str, str],
+    tags=None,
+    include_monthly: bool = False,
+) -> str:
+    """タグセル tooltip 文言を返す (各タグの説明 + make_signal の発生理由)。
+
+    tags を渡すと付いている各タグの説明を TAG_DESCRIPTIONS (include_monthly=True なら
+    MONTHLY_TAG_DESCRIPTIONS も) から引き、発生理由があれば併記する。
+    tags が None の場合は後方互換として reasons のみを並べる。
+    """
+    reasons = reasons or {}
+    if tags is None:
+        return "\n".join(f"{tag}: {reason}" for tag, reason in reasons.items())
+    desc_map = (
+        {**TAG_DESCRIPTIONS, **MONTHLY_TAG_DESCRIPTIONS}
+        if include_monthly else TAG_DESCRIPTIONS
+    )
+    lines = []
+    used_reason_keys = set()
+    for key in _expand_tag_keys(tags, include_monthly=include_monthly):
+        desc = desc_map.get(key)
+        reason = reasons.get(key)
+        if desc and reason:
+            lines.append(f"{desc} ({reason})")
+            used_reason_keys.add(key)
+        elif desc:
+            lines.append(desc)
+        elif reason:
+            lines.append(f"{key}: {reason}")
+            used_reason_keys.add(key)
+    for rkey, reason in reasons.items():
+        if rkey not in used_reason_keys:
+            lines.append(f"{rkey}: {reason}")
+    return "\n".join(lines)
+
+
+def build_tags_tooltip_for_stock(
+    stock: Optional[Dict[str, Any]],
+    include_monthly: bool = True,
+) -> str:
+    """銘柄詳細ページ用に、対象銘柄のタグ tooltip 全文 (月足タグ含む) を組み立てる。"""
+    if not stock:
+        return ""
+    try:
+        from make_stock_db import make_signal  # 遅延 import
+        reasons: Dict[str, str] = {}
+        _signal, tags = make_signal(stock, reasons=reasons)
+    except Exception:  # noqa: BLE001
+        return ""
+    return _format_tags_tooltip(reasons, tags=tags, include_monthly=include_monthly)
 
 
 def _format_signal(stock: Dict[str, Any]) -> Tuple[str, str]:
@@ -4424,6 +4504,7 @@ def _extract_indicators_for_portfolio(stock: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:  # noqa: BLE001
         _tags = None
     signal_mark, signal_full = _format_signal(stock)
+    signal_display = _build_signal_display(stock)  # issue #253: tooltip+背景色
     # tags / monthly_tag は表示値と tooltip の両方で使うため1回だけ組み立てる
     tags_expr = _format_tags(stock, _tags)
     monthly_tag = _format_monthly_tag(_tags)
@@ -4456,13 +4537,14 @@ def _extract_indicators_for_portfolio(stock: Dict[str, Any]) -> Dict[str, Any]:
         "trend_template_tooltip": trend_info["tooltip"],
         "kairi_gauge_svg": trend_info["kairi_gauge_svg"],
         "tags": tags_expr,
-        "tags_tooltip": _format_tags_tooltip(tag_reasons),
+        "tags_tooltip": _format_tags_tooltip(tag_reasons, tags=_tags, include_monthly=False),
         # 月足位置タグ (issue #53) はタグ列から分離し、メモページの月足列に出す
         "monthly_tag": monthly_tag,
         "monthly_tag_tooltip": MONTHLY_TAG_DESCRIPTIONS.get(monthly_tag, ""),
         "signal_mark": signal_mark,
-        "signal_full": signal_full,
-        "signal_display": _build_signal_display(stock),  # issue #253: tooltip+背景色
+        # シグナルセル tooltip も銘柄詳細と同じ読みやすい文言を優先する
+        "signal_full": signal_display["tooltip"] or signal_full,
+        "signal_display": signal_display,
         "tmf_gauge": _build_tmf_gauge_for_stock(stock),
         "theoretical_diff": _format_theoretical_diff(stock),
         "theoretical_diff_raw": _theoretical_diff_raw(stock),

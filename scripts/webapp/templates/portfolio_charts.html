@@ -280,6 +280,7 @@
         chartState.dataset.prev = chartState.value || '';
         chartState.disabled = chartBox.dataset.rescue === '1';
         tagsEl.textContent = (s.tags && s.tags !== '—') ? s.tags : '';
+        tagsEl.title = s.tags_tooltip || '';
         applyStageLlm(cell, s);
       }
       var dispStart = total === 0 ? 0 : start + 1;

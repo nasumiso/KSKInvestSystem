@@ -1622,3 +1622,30 @@ def test_vi_badge(ev, expected):
     from webapp.routes import portfolio as portfolio_routes
 
     assert portfolio_routes._vi_badge(ev) == expected
+
+
+def test_portfolio_legend_and_tag_tooltips(app, stocks_db_path):
+    """一覧に折りたたみ凡例・シグナルヘッダ説明・タグセル tooltip が出て、チャート一覧にも渡る。"""
+    from webapp.helpers import SIGNAL_DESCRIPTIONS, TAG_DESCRIPTIONS
+
+    with ShelveDB(stocks_db_path) as db:
+        s = dict(db["3496"])
+        s["stock_rank_log"] = []
+        s["ma10_break_confirmed"] = True
+        db["3496"] = s
+
+    client = app.test_client()
+    html = client.get("/portfolio?status=hold").data.decode()
+    assert "タグ・シグナル凡例" in html
+    assert SIGNAL_DESCRIPTIONS["防"] in html
+    assert TAG_DESCRIPTIONS["早売"] in html
+
+    # 準保有など hold_summary が出ないタブでも凡例が開ける
+    assert "タグ・シグナル凡例" in client.get("/portfolio?status=semi").data.decode()
+
+    charts_html = client.get("/portfolio/charts?status=hold").data.decode()
+    import json
+    m = re.search(r"var STOCKS = (\[.*?\]);", charts_html)
+    assert m is not None
+    stocks_json = json.loads(m.group(1))
+    assert any(TAG_DESCRIPTIONS["早売"] in s.get("tags_tooltip", "") for s in stocks_json)
