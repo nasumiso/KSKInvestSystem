@@ -35,10 +35,10 @@ codex exec -m gpt-6.1-sol -c model_reasoning_effort="high" -s read-only "Review 
 ※ 初回レビューのコンテキストを保持するため `resume --last` が必須
 
 ```bash
-codex exec resume --last -m gpt-6.1-sol -c model_reasoning_effort="high" -s read-only "I've updated the plan, please review again. Don't nitpick trivial things. Only point out critical issues: {plan_full_path} (ref: {CLAUDE.md full_path})"
+codex exec -s read-only resume --last -m gpt-6.1-sol -c model_reasoning_effort="high" "I've updated the plan, please review again. Don't nitpick trivial things. Only point out critical issues: {plan_full_path} (ref: {CLAUDE.md full_path})"
 ```
 
-`-s read-only` は常に付ける (レビューにファイルの書き換えは要らない。プランモード中でもそのまま流せる)。
+`-s read-only` は常に付ける (レビューにファイルの書き換えは要らない。プランモード中でもそのまま流せる)。再レビューでは `resume` の前に置く (`resume` の後ろに置くと `unexpected argument '-s'` で止まる。2026-11-30 に確認)。
 
 ### 止まったとき
 
