@@ -1369,14 +1369,26 @@ class TestPortfolioCharts:
     """
 
     def test_charts_returns_200_with_chart_url(self, client):
-        """全件 (status=) で対象銘柄の code と株探チャート iframe URL が出る"""
+        """全件 (status=) で対象銘柄の code が出て、チャートは自前の週足を取りに行く (issue #585)"""
         resp = client.get("/portfolio/charts?status=")
         assert resp.status_code == 200
         html = resp.data.decode()
         # 全銘柄の code_s が JSON 埋め込みに含まれる
         assert "3496" in html and "6324" in html and "7203" in html
-        # JS が組み立てる株探チャート URL のベース
+        # 株探は見出しのリンクだけ残し、iframe の切り取り表示はしない
         assert "kabutan.jp/stock/chart" in html
+        assert "<iframe" not in html
+        assert "/portfolio/charts/weekly/" in html
+
+    @pytest.mark.parametrize("code, status, text", [
+        ("0000", 200, "週足のデータがありません"),  # キャッシュの無い銘柄も 200 で説明文
+        ("72-3", 404, None),                      # キャッシュのファイル名に使うので形を確かめる
+    ])
+    def test_charts_weekly_fragment(self, client, code, status, text):
+        resp = client.get("/portfolio/charts/weekly/" + code)
+        assert resp.status_code == status
+        if text:
+            assert text in resp.data.decode()
 
     @pytest.mark.parametrize(
         "query, present, absent",

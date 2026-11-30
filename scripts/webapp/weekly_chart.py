@@ -1,0 +1,306 @@
+"""チャート一覧の自前の週足チャート (issue #585)。
+
+週足キャッシュ (2年・確定週だけ) から、ローソク足・10/30/40週線・出来高・決算日と、
+信用残 (#612) の買残・売残・平均建値・評価損益率を、手書きの SVG で描く。
+中身 (期間・移動平均・出来高) は stage_llm.render_chart の LLM 用画像とそろえる。
+WebApp は yfinance を呼ばないので、キャッシュに無いものは描かない。
+
+凡例とホバー (マウスを乗せた週の値) は、ページ側の JS が埋め込みの JSON から書く。
+"""
+
+import html
+import math
+from datetime import date, timedelta
+from typing import Any, Dict, List, Optional
+
+from jinja2.utils import htmlsafe_json_dumps
+
+MIN_WEEKS = 10
+MA_WINDOWS = (10, 30, 40)
+MA_COLORS = {10: "#e90", 30: "#090", 40: "#909"}
+UP_COLOR, DOWN_COLOR = "#d33", "#27c"  # LLM 用の絵と同じ
+BUY_COLOR, SELL_COLOR, RATE_COLOR = "#c0392b", "#2c6fa0", "#b8860b"
+
+# 段の配置 (viewBox の座標)。高さは 価格:出来高:信用 = 3:1:1
+W = 760
+LEFT, RIGHT = 50, 62
+TOP, GAP, AXIS_H = 6, 8, 18
+PRICE_H, VOL_H, CREDIT_H = 276, 92, 92
+H = TOP + PRICE_H + GAP + VOL_H + GAP + CREDIT_H + AXIS_H
+
+
+# ===========================================
+# データ
+
+def _num(x) -> float:
+    return float(str(x).replace(",", ""))
+
+
+def _read_weekly_bars(code_s: str) -> List[Dict[str, Any]]:
+    """週足キャッシュを古い順の [{date, o, h, l, c, v}] で返す。無ければ空。"""
+    import price
+
+    _, rows = price._load_yfinance_cache(price.YFINANCE_WEEKLY_CACHE_FNAME % code_s)
+    bars = []
+    for r in reversed(rows or []):
+        try:
+            d = price.parse_date_str(str(r[0]))
+            if d is None:
+                continue
+            bars.append({"date": d, "o": _num(r[1]), "h": _num(r[2]), "l": _num(r[3]),
+                         "c": _num(r[4]), "v": _num(r[7])})
+        except (IndexError, ValueError, TypeError):
+            continue
+    return bars
+
+
+def _read_daily_closes(code_s: str) -> Dict[str, float]:
+    """日足キャッシュ (3か月) の {日付: 終値}。無ければ空。"""
+    import price
+
+    _, rows = price._load_yfinance_cache(price.YFINANCE_CACHE_FNAME % code_s)
+    out = {}
+    for r in rows or []:
+        try:
+            d = price.parse_date_str(str(r[0]))
+            if d is not None:
+                out[d.isoformat()] = _num(r[4])
+        except (IndexError, ValueError, TypeError):
+            continue
+    return out
+
+
+def _moving_average(closes: List[float], w: int) -> List[Optional[float]]:
+    """stage_llm.render_chart の ma(w) と同じ単純移動平均。本数が足りない週は None。"""
+    return [sum(closes[j - w + 1:j + 1]) / w if j >= w - 1 else None for j in range(len(closes))]
+
+
+def _week_key(d: date) -> tuple:
+    return tuple(d.isocalendar()[:2])
+
+
+def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
+    """チャート1銘柄分のデータ。週足が MIN_WEEKS 本に満たなければ None。
+
+    評価損益率は信用残と同じ日の終値でしか計算しない (#612 の定義)。終値は日足キャッシュ、
+    kabutan 日次、週足キャッシュの終値をその週の金曜に当てたもの (金曜が休日の週は欠ける) の順。
+    """
+    import credit_history
+    import price
+    from webapp.helpers import _episode_kessan_events
+
+    bars = _read_weekly_bars(code_s)
+    if len(bars) < MIN_WEEKS:
+        return None
+    closes = [b["c"] for b in bars]
+    mas = {w: _moving_average(closes, w) for w in MA_WINDOWS}
+
+    splits = price.load_weekly_splits(code_s)
+    daily = _read_daily_closes(code_s)
+    fridays = {(b["date"] + timedelta(days=4)).isoformat(): b["c"] for b in bars}
+    credit = credit_history.chart_rows(code_s, daily, splits or [], fridays)
+    credit_by_week = {_week_key(date.fromisoformat(r["date"])): r for r in credit}
+
+    weeks = []
+    for i, b in enumerate(bars):
+        cr = credit_by_week.get(_week_key(b["date"])) or {}
+        weeks.append({
+            "date": b["date"].isoformat(), "o": b["o"], "h": b["h"], "l": b["l"], "c": b["c"], "v": b["v"],
+            **{"ma%d" % w: mas[w][i] for w in MA_WINDOWS},
+            "buy": cr.get("buy_shares"), "sell": cr.get("sell_shares"), "ratio": cr.get("ratio"),
+            "avg_cost": cr.get("avg_cost"), "eval_rate": cr.get("eval_rate"),
+        })
+
+    # 週の途中の最新値: 最新の確定週より後の、日足の終値と信用残
+    last_week = _week_key(bars[-1]["date"])
+    latest: Dict[str, Any] = {}
+    newer_days = sorted(d for d in daily if _week_key(date.fromisoformat(d)) > last_week)
+    if newer_days:
+        latest.update({"date": newer_days[-1], "close": daily[newer_days[-1]]})
+    if credit and _week_key(date.fromisoformat(credit[-1]["date"])) > last_week:
+        cr = credit[-1]
+        latest.update({"credit_date": cr["date"], "buy": cr["buy_shares"], "sell": cr["sell_shares"],
+                       "ratio": cr["ratio"], "eval_rate": cr["eval_rate"]})
+
+    return {
+        "code_s": code_s,
+        "weeks": weeks,
+        "kessan": _episode_kessan_events(code_s, bars[0]["date"], bars[-1]["date"]),
+        "latest": latest or None,
+        "splits_known": splits is not None,
+    }
+
+
+# ===========================================
+# SVG
+
+def _f(v: float) -> str:
+    return "%.1f" % v
+
+
+def _log_ticks(lo: float, hi: float) -> List[float]:
+    """対数目盛の切りのいい値。1・2・5 系列で3本に満たなければ細かくする (8本まで)。"""
+    e0, e1 = math.floor(math.log10(lo)) - 1, math.ceil(math.log10(hi))
+    for mantissas, shift in (((1, 2, 5), 0), (tuple(range(1, 10)), 0), (tuple(range(10, 100)), -1)):
+        ticks = sorted({m * 10 ** (e + shift) for e in range(e0, e1 + 1) for m in mantissas})
+        ticks = [t for t in ticks if lo <= t <= hi]
+        if len(ticks) >= 3:
+            step = math.ceil(len(ticks) / 8)
+            return ticks[::step]
+    return [lo, hi]
+
+
+def _shares_label(v: float) -> str:
+    if v >= 1e8:
+        return "%.1f億" % (v / 1e8)
+    return "{:,.0f}万".format(v / 1e4)
+
+
+def _polyline(points: List[Optional[tuple]], color: str, width: float = 1.3, dash: str = "") -> str:
+    """値の無い点は飛ばして、残りの点をつなぐ。"""
+    pts = [p for p in points if p is not None]
+    if len(pts) < 2:
+        return ""
+    attr = ' stroke-dasharray="%s"' % dash if dash else ""
+    return '<polyline fill="none" stroke="%s" stroke-width="%s"%s points="%s"/>' % (
+        color, width, attr, " ".join("%s,%s" % (_f(x), _f(y)) for x, y in pts))
+
+
+def render_weekly_chart_html(data: Optional[Dict[str, Any]]) -> str:
+    """SVG と、凡例・ホバー用の JSON をまとめた HTML 断片を返す。"""
+    if not data:
+        return '<div class="wk-note">週足のデータがありません。</div>'
+    weeks = data["weeks"]
+    n = len(weeks)
+    plot_w = W - LEFT - RIGHT
+    step = plot_w / n
+    xs = [LEFT + (i + 0.5) * step for i in range(n)]
+    price_top = TOP
+    vol_top = price_top + PRICE_H + GAP
+    credit_top = vol_top + VOL_H + GAP
+    out = []
+
+    # ---- 価格の段 (対数目盛)
+    values = [w["h"] for w in weeks] + [w["l"] for w in weeks] + [
+        w[k] for w in weeks for k in ("ma10", "ma30", "ma40", "avg_cost") if w[k]]
+    lo, hi = min(v for v in values if v > 0), max(values)
+    span = math.log(hi) - math.log(lo) or 1.0
+    lo_l, hi_l = math.log(lo) - span * 0.03, math.log(hi) + span * 0.03
+
+    def py(v):
+        return price_top + (hi_l - math.log(v)) / (hi_l - lo_l) * PRICE_H
+
+    out.append('<rect x="%d" y="%d" width="%d" height="%d" fill="#fff" stroke="#ccc"/>' % (
+        LEFT, price_top, plot_w, PRICE_H))
+    for t in _log_ticks(math.exp(lo_l), math.exp(hi_l)):
+        y = py(t)
+        out.append('<line x1="%d" x2="%d" y1="%s" y2="%s" stroke="#eee"/>' % (LEFT, W - RIGHT, _f(y), _f(y)))
+        out.append('<text x="%d" y="%s" font-size="10" fill="#555">%s</text>' % (
+            W - RIGHT + 4, _f(y + 3), "{:,.0f}".format(t)))
+    for ev in data["kessan"]:
+        idx = next((i for i, w in enumerate(weeks) if w["date"] == ev["bar"].isoformat()), None)
+        if idx is None:
+            continue
+        x = xs[idx]
+        out.append('<g><title>%s</title><line x1="%s" x2="%s" y1="%d" y2="%d" stroke="#999" '
+                   'stroke-dasharray="2,3"/><text x="%s" y="%d" font-size="10" fill="%s" '
+                   'text-anchor="middle">%s</text></g>' % (
+                       html.escape(ev["title"]), _f(x), _f(x), price_top, price_top + PRICE_H,
+                       _f(x), price_top + PRICE_H - 3, ev["color"], html.escape(ev["label"])))
+    body_w = max(step * 0.6, 1.0)
+    for x, w in zip(xs, weeks):
+        col = UP_COLOR if w["c"] >= w["o"] else DOWN_COLOR
+        top_y, bot_y = py(max(w["o"], w["c"])), py(min(w["o"], w["c"]))
+        out.append('<line x1="%s" x2="%s" y1="%s" y2="%s" stroke="%s" stroke-width="0.8"/>' % (
+            _f(x), _f(x), _f(py(w["h"])), _f(py(w["l"])), col))
+        out.append('<rect x="%s" y="%s" width="%s" height="%s" fill="%s"/>' % (
+            _f(x - body_w / 2), _f(top_y), _f(body_w), _f(max(bot_y - top_y, 0.8)), col))
+    for win in MA_WINDOWS:
+        out.append(_polyline([(x, py(w["ma%d" % win])) if w["ma%d" % win] else None
+                              for x, w in zip(xs, weeks)], MA_COLORS[win]))
+    out.append(_polyline([(x, py(w["avg_cost"])) if w["avg_cost"] else None
+                          for x, w in zip(xs, weeks)], "#333", 1.4, "4,3"))
+    # 右の軸に最新の終値の札
+    last = weeks[-1]
+    tag_y = py(last["c"])
+    tag_col = UP_COLOR if last["c"] >= last["o"] else DOWN_COLOR
+    out.append('<rect x="%d" y="%s" width="%d" height="14" rx="2" fill="%s"/>' % (
+        W - RIGHT + 1, _f(tag_y - 7), RIGHT - 3, tag_col))
+    out.append('<text x="%d" y="%s" font-size="10" fill="#fff" font-weight="bold">%s</text>' % (
+        W - RIGHT + 4, _f(tag_y + 3.5), "{:,.0f}".format(last["c"])))
+
+    # ---- 出来高の段
+    vmax = max(w["v"] for w in weeks) or 1.0
+    out.append('<rect x="%d" y="%d" width="%d" height="%d" fill="#fff" stroke="#ccc"/>' % (
+        LEFT, vol_top, plot_w, VOL_H))
+    out.append('<text x="%d" y="%d" font-size="10" fill="#777">出来高</text>' % (LEFT + 4, vol_top + 12))
+    out.append('<text x="%d" y="%d" font-size="10" fill="#555">%s</text>' % (
+        W - RIGHT + 4, vol_top + 10, _shares_label(vmax)))
+    for x, w in zip(xs, weeks):
+        hgt = w["v"] / vmax * (VOL_H - 2)
+        col = UP_COLOR if w["c"] >= w["o"] else DOWN_COLOR
+        out.append('<rect x="%s" y="%s" width="%s" height="%s" fill="%s" opacity="0.7"/>' % (
+            _f(x - body_w / 2), _f(vol_top + VOL_H - hgt), _f(body_w), _f(hgt), col))
+
+    # ---- 信用の段 (左に株数、右に評価損益率の%)
+    out.append('<rect x="%d" y="%d" width="%d" height="%d" fill="#fff" stroke="#ccc"/>' % (
+        LEFT, credit_top, plot_w, CREDIT_H))
+    out.append('<text x="%d" y="%d" font-size="10" fill="#777">信用残</text>' % (LEFT + 4, credit_top + 12))
+    shares = [w[k] for w in weeks for k in ("buy", "sell") if w[k] is not None]
+    if shares:
+        smax = max(shares) * 1.08 or 1.0
+
+        def sy(v):
+            return credit_top + CREDIT_H - v / smax * CREDIT_H
+
+        for frac in (0.5, 1.0):
+            y = sy(smax * frac / 1.08)
+            out.append('<text x="%d" y="%s" font-size="9" fill="#555" text-anchor="end">%s</text>' % (
+                LEFT - 3, _f(y + 3), _shares_label(smax * frac / 1.08)))
+        out.append(_polyline([(x, sy(w["buy"])) if w["buy"] is not None else None
+                              for x, w in zip(xs, weeks)], BUY_COLOR))
+        out.append(_polyline([(x, sy(w["sell"])) if w["sell"] is not None else None
+                              for x, w in zip(xs, weeks)], SELL_COLOR))
+    rates = [w["eval_rate"] for w in weeks if w["eval_rate"] is not None]
+    if rates:
+        r_lo = min(math.floor(min(rates) / 0.2) * 0.2, -0.2)
+        r_hi = max(math.ceil(max(rates) / 0.2) * 0.2, 0.0)
+
+        def ry(v):
+            return credit_top + (r_hi - v) / (r_hi - r_lo) * CREDIT_H
+
+        t = r_lo
+        while t <= r_hi + 1e-9:
+            y = ry(t)
+            out.append('<line x1="%d" x2="%d" y1="%s" y2="%s" stroke="%s" stroke-opacity="0.25"/>' % (
+                LEFT, W - RIGHT, _f(y), _f(y), RATE_COLOR))
+            out.append('<text x="%d" y="%s" font-size="9" fill="%s">%s</text>' % (
+                W - RIGHT + 4, _f(y + 3), RATE_COLOR, "0%" if abs(t) < 1e-9 else "%+.0f%%" % (t * 100)))
+            t += 0.2
+        out.append(_polyline([(x, ry(w["eval_rate"])) if w["eval_rate"] is not None else None
+                              for x, w in zip(xs, weeks)], RATE_COLOR, 1.6))
+
+    # ---- 横軸 (月。1月だけ年を付ける)
+    axis_y = credit_top + CREDIT_H + 13
+    prev_month, last_x = None, -99.0
+    for x, w in zip(xs, weeks):
+        d = date.fromisoformat(w["date"])
+        if d.month != prev_month and prev_month is not None and x - last_x >= 34:
+            label = "%d/1" % d.year if d.month == 1 else "%d月" % d.month
+            out.append('<text x="%s" y="%d" font-size="10" fill="#555" text-anchor="middle">%s</text>' % (
+                _f(x), axis_y, label))
+            last_x = x
+        prev_month = d.month
+
+    # ---- ホバー: 縦の補助線と、全段を覆う透明な面
+    out.append('<line class="wk-cursor" x1="0" x2="0" y1="%d" y2="%d" stroke="#888" '
+               'stroke-width="0.8" visibility="hidden"/>' % (TOP, credit_top + CREDIT_H))
+    out.append('<rect class="wk-hover" x="%d" y="%d" width="%d" height="%d" fill="transparent"/>' % (
+        LEFT, TOP, plot_w, credit_top + CREDIT_H - TOP))
+
+    svg = ('<svg class="wk-svg" viewBox="0 0 %d %d" data-left="%d" data-step="%s" '
+           'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">%s</svg>') % (
+        W, H, LEFT, "%.4f" % step, "".join(out))
+    payload = {"weeks": weeks, "latest": data["latest"], "splits_known": data["splits_known"]}
+    return ('<div class="wk-legend"></div>%s<script type="application/json" class="wk-data">%s</script>'
+            % (svg, htmlsafe_json_dumps(payload)))

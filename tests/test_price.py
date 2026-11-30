@@ -225,6 +225,24 @@ class TestYfinanceCacheRoundtrip:
         finally:
             os.unlink(fname)
 
+    @pytest.mark.parametrize("splits_col, expected", [
+        ([0.0, 3.0, 0.0], [("2026-09-28", 3.0)]),  # 分割のある週だけ (週の月曜)
+        ([0.0, 0.0, 0.0], []),                     # 分割なし = 確かめた結果の空
+        (None, []),                                # 列が無い
+    ])
+    def test_weekly_splits_roundtrip(self, monkeypatch, tmp_path, splits_col, expected):
+        """週足の分割をキャッシュに残し、読み戻せる (issue #585)。項目の無い古いキャッシュは None"""
+        import pandas as pd
+        idx = pd.to_datetime(["2026-09-21", "2026-09-28", "2026-10-05"])
+        df = pd.DataFrame({"Close": [1.0, 2.0, 3.0]}, index=idx)
+        if splits_col is not None:
+            df["Stock Splits"] = splits_col
+        monkeypatch.setattr(price, "YFINANCE_WEEKLY_CACHE_FNAME", str(tmp_path / "w_%s.json"))
+        price._save_yfinance_cache(str(tmp_path / "w_old.json"), None, [])
+        assert price.load_weekly_splits("old") is None
+        price._save_yfinance_cache(str(tmp_path / "w_1.json"), None, [], price._weekly_splits_from_df(df))
+        assert price.load_weekly_splits("1") == expected
+
     def test_load_nonexistent(self):
         """存在しないファイルではNoneが返ること"""
         pc, pl = price._load_yfinance_cache("/tmp/nonexistent_cache_12345.json")

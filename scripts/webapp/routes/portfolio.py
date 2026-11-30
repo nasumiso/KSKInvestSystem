@@ -27,7 +27,7 @@ import uuid
 from typing import List, Optional
 from urllib.parse import urlencode
 
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
 
 from webapp.navigation import redirect_stock_detail
 
@@ -1533,7 +1533,7 @@ def dashboard():
 
 @portfolio_bp.route("/portfolio/charts")
 def charts():
-    """チャート一覧確認モード (2x2 株探 iframe、issue #231)。
+    """チャート一覧確認モード (左右2銘柄の自前の週足、issue #231・#585)。
 
     /portfolio と同じ status / gyoutai_theme フィルタで銘柄を抽出し、
     業態順に並べた全件をテンプレートへ渡す。ページ送り・足切替は
@@ -1600,6 +1600,20 @@ def charts():
         chart_state_options=ps.CHART_STATE_OPTIONS,
         monthly_tag_descriptions=MONTHLY_TAG_DESCRIPTIONS,
     )
+
+
+@portfolio_bp.route("/portfolio/charts/weekly/<code_s>")
+def charts_weekly(code_s):
+    """チャート一覧の1銘柄分の自前の週足 (SVG と凡例用の JSON の HTML 断片、issue #585)。
+
+    描けないときも 200 で説明文を返す (/trade-history/chart と同じ扱い)。
+    コードはキャッシュのファイル名に使うので形を確かめる。
+    """
+    from webapp.weekly_chart import build_weekly_chart_data, render_weekly_chart_html
+
+    if not re.fullmatch(r"[0-9][0-9A-Z]{3}", code_s):
+        abort(404)
+    return render_weekly_chart_html(build_weekly_chart_data(code_s))
 
 
 @portfolio_bp.route("/portfolio/shikiho")

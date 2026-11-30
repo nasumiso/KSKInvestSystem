@@ -4850,3 +4850,79 @@ class TestEpisodeChart:
         assert one is not None
         assert (one["open_date"], one["close_date"], len(one["fills"])) == (
             full[0]["open_date"], full[0]["close_date"], len(full[0]["fills"]))
+
+
+# ---- チャート一覧の自前の週足 (issue #585) ----
+
+def _weekly_chart_fixture(monkeypatch, splits):
+    """12週の週足 (9/7〜11/23 の月曜) と、分割 (9/28 の週に 1→3) をまたぐ信用残を差し込む。"""
+    import credit_history
+    import price
+    from datetime import timedelta
+    from webapp import weekly_chart
+
+    mondays = [date(2026, 9, 7) + timedelta(weeks=i) for i in range(12)]
+    bars = [{"date": d, "o": 100.0, "h": 110.0, "l": 90.0, "c": 100.0 + i, "v": 1000.0}
+            for i, d in enumerate(mondays)]
+    monkeypatch.setattr(weekly_chart, "_read_weekly_bars", lambda c: bars)
+    monkeypatch.setattr(weekly_chart, "_read_daily_closes", lambda c: {"2026-12-01": 120.0})
+    monkeypatch.setattr(price, "load_weekly_splits", lambda c: splits)
+    monkeypatch.setattr(helpers, "_episode_kessan_events", lambda *a: [])
+    daily_cols = ["date", "close", "change_pct", "sell_shares", "sell_amount",
+                  "buy_shares", "buy_amount", "ratio"]
+    kabutan = {
+        "fetched": "2026-11-28",
+        # 9/25 は分割前の株数 (100)、10/2 は分割後 (330)。終値は kabutan の値 (分割調整済み)
+        "daily": {"columns": daily_cols, "rows": [
+            ["2026-10-02", 102.0, 0, 10, 1000, 330, 33000, 33],
+            ["2026-09-25", 101.0, 0, 5, 500, 100, 30000, 20],
+        ]},
+        "weekly": {"columns": ["date", "close", "change_pct", "vwap", "volume",
+                               "sell_shares", "buy_shares", "ratio"],
+                   "rows": [["2026-09-11", 100.0, 0, 0, 0, 4, 90, 22]]},
+    }
+    monkeypatch.setattr(credit_history, "load_kabutan", lambda c: kabutan)
+    monkeypatch.setattr(credit_history, "load_jpx_daily", lambda c: {
+        "2026-11-12": [400, 40000, 10, 1000],   # 木曜 (金曜の値が無い週) → 同じ日の終値が無い
+        "2026-11-27": [420, 42000, 10, 1000],   # 金曜 → 週足の終値を当てる
+        "2026-12-01": [430, 43000, 10, 1000],   # 確定週より後 → 週の途中の最新値
+    })
+    return weekly_chart
+
+
+def test_weekly_chart_data(monkeypatch):
+    """分割前の株数は換算し、評価損益率は同じ日の終値でだけ出し、週の途中の最新値は分ける"""
+    weekly_chart = _weekly_chart_fixture(monkeypatch, [("2026-09-28", 3.0)])
+    data = weekly_chart.build_weekly_chart_data("9999")
+    by = {w["date"]: w for w in data["weeks"]}
+    assert by["2026-09-07"]["buy"] == 270 and by["2026-09-07"]["avg_cost"] is None  # 週次は株数だけ
+    assert by["2026-09-21"]["buy"] == 300 and by["2026-09-21"]["avg_cost"] == 100     # 9/25 ×3
+    assert by["2026-09-21"]["eval_rate"] == pytest.approx(300 * 101 / 30000 - 1)
+    assert by["2026-09-28"]["buy"] == 330                                             # 分割週は換算しない
+    assert by["2026-11-09"]["avg_cost"] == 100 and by["2026-11-09"]["eval_rate"] is None
+    assert by["2026-11-23"]["eval_rate"] == pytest.approx(420 * 111 / 42000 - 1)      # 金曜に週足の終値
+    assert by["2026-11-23"]["ma10"] == pytest.approx(sum(100 + i for i in range(2, 12)) / 10)
+    assert by["2026-11-16"]["ma30"] is None
+    assert data["latest"] == {"date": "2026-12-01", "close": 120.0, "credit_date": "2026-12-01",
+                              "buy": 430, "sell": 10, "ratio": 43.0,
+                              "eval_rate": pytest.approx(430 * 120 / 43000 - 1)}
+    assert data["splits_known"] is True
+    # 分割が分からない (古いキャッシュ) ときは換算せず、そう知らせる
+    data = _weekly_chart_fixture(monkeypatch, None).build_weekly_chart_data("9999")
+    assert data["splits_known"] is False
+    assert {w["date"]: w for w in data["weeks"]}["2026-09-21"]["buy"] == 100
+
+
+def test_weekly_chart_html(monkeypatch):
+    """ローソク足・移動平均・平均建値を描き、ホバー用の JSON は読める。データが無ければ短い文"""
+    import json
+    import re
+    weekly_chart = _weekly_chart_fixture(monkeypatch, [("2026-09-28", 3.0)])
+    out = weekly_chart.render_weekly_chart_html(weekly_chart.build_weekly_chart_data("9999"))
+    svg = out[out.index("<svg"):out.index("</svg>")]
+    assert svg.count('stroke-width="0.8"/>') == 12            # ローソク足のひげ12本
+    assert svg.count('stroke="#e90"') == 1                    # 10週線 (30・40週は本数不足で描かない)
+    assert 'stroke-dasharray="4,3"' in svg                    # 平均建値の破線
+    payload = json.loads(re.search(r'class="wk-data">(.*)</script>', out).group(1))
+    assert len(payload["weeks"]) == 12 and payload["splits_known"] is True
+    assert "週足のデータがありません" in weekly_chart.render_weekly_chart_html(None)

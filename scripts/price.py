@@ -1003,16 +1003,48 @@ def parse_pricew_htmls_kabutan(htmls, cur_prices=[]):
 
 
 
-def _save_yfinance_cache(fname, price_current, price_list):
-    """yfinanceキャッシュをJSON形式で保存する"""
+def _save_yfinance_cache(fname, price_current, price_list, splits=None):
+    """yfinanceキャッシュをJSON形式で保存する
+
+    splits: 週足の分割 [[週の月曜 "YYYY-MM-DD", 比率], ...] (issue #585)。None なら項目を
+    書かない (= 分割を確かめていない古い形のキャッシュと区別できる)。
+    """
     data = {
         "price_current": price_current,
         "price_list": price_list,
         "saved_at": datetime.now().isoformat(),
     }
+    if splits is not None:
+        data["splits"] = splits
     os.makedirs(os.path.dirname(fname), exist_ok=True)
     with open(fname, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
+
+
+def _weekly_splits_from_df(df):
+    """yfinance 週足 DataFrame の Stock Splits 列から [[週の月曜, 比率], ...] を返す (issue #585)。
+
+    週足では分割はその週の月曜ラベルに付く。列が無ければ空 (分割なし) を返す。
+    """
+    if df is None or "Stock Splits" not in df:
+        return []
+    out = []
+    for idx, v in df["Stock Splits"].items():
+        if v == v and v > 0:  # NaN と 0 (分割なし) を除く
+            d = idx.date() if hasattr(idx, "date") and callable(idx.date) else idx
+            out.append([d.isoformat(), float(v)])
+    return out
+
+
+def load_weekly_splits(code_s):
+    """週足キャッシュに残した分割を [(週の月曜, 比率)] で返す。項目が無い古いキャッシュは None。"""
+    fname = YFINANCE_WEEKLY_CACHE_FNAME % code_s
+    try:
+        with open(fname, "r", encoding="utf-8") as f:
+            splits = json.load(f).get("splits")
+    except (OSError, json.JSONDecodeError):
+        return None
+    return None if splits is None else [(d, float(r)) for d, r in splits]
 
 
 def _load_yfinance_cache(fname):
@@ -1520,7 +1552,7 @@ def get_weekly_data_yfinance(code_s, stock={}, upd=UPD_INTERVAL):
         return None
 
     # キャッシュに保存（price_currentは週足では不要だがスキーマ互換のためNone）
-    _save_yfinance_cache(cache_fname, None, weekly_price_list)
+    _save_yfinance_cache(cache_fname, None, weekly_price_list, _weekly_splits_from_df(df))
     log_print("<---- yfinance週足取得完了: %s データ数=%d週" % (code_s, len(weekly_price_list)))
     return weekly_price_list
 
@@ -1736,6 +1768,7 @@ def prefetch_yfinance_weekly_batch(code_s_list, stocks=None):
                 period="2y",
                 interval="1wk",
                 auto_adjust=True,
+                actions=True,  # 分割をキャッシュに残す (issue #585)
                 threads=True,
                 progress=False,
             )
@@ -1762,7 +1795,8 @@ def prefetch_yfinance_weekly_batch(code_s_list, stocks=None):
                 weekly_price_list = _convert_weekly_df_to_kabutan_format(single_df)
                 if weekly_price_list:
                     cache_fname = YFINANCE_WEEKLY_CACHE_FNAME % code_s
-                    _save_yfinance_cache(cache_fname, None, weekly_price_list)
+                    _save_yfinance_cache(cache_fname, None, weekly_price_list,
+                                         _weekly_splits_from_df(single_df))
             except Exception as e:
                 log_warning("yfinance週足バッチ個別変換エラー(%s): %s" % (code_s, e))
                 continue
