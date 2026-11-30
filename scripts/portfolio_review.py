@@ -184,7 +184,7 @@ def trigger_text(t: Dict[str, Any]) -> str:
     if t["new_lit"]:
         parts.append(f"防 {len(t['new_lit'])}銘柄")
     if t["new_lot_over"]:
-        parts.append(f"幅超えのロット {len(t['new_lot_over'])}")
+        parts.append(f"損切り線割れのロット {len(t['new_lot_over'])}")
     if t["state_worse"]:
         s = t["state_worse"]
         parts.append(f"市場ステート悪化 ({_STATE_LABEL.get(s['from'], s['from'])}→{_STATE_LABEL.get(s['to'], s['to'])})")

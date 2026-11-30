@@ -513,7 +513,7 @@ def _reduce_candidates() -> list:
     rows = []
     for code in hold:
         rs = (mat.stocks.get(code) or {}).get("momentum_pt")
-        reasons = [t for t, hit in (("防", code in lit), ("幅超え", code in over)) if hit]
+        reasons = [t for t, hit in (("防", code in lit), ("損切り線割れ", code in over)) if hit]
         rows.append({"code_s": code, "name": mat.name(code), "reasons": reasons,
                      "rs": int(rs) if isinstance(rs, (int, float)) and rs > 0 else None})
     # 防・幅超えが先、その中と残りは RS の弱い順 (RS が無い銘柄は最後)
