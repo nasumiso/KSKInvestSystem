@@ -274,8 +274,8 @@ def test_保有PFは1保で数え含み損益率に実現損益を混ぜない()
                    open_pl={"realized": 50000, "unrealized": unrealized, "held_qty": 100,
                             "avg_cost": 1000.0, "return_pct": 20.0}, **kw)
 
-    # 4006 は中長期ファンダ (25%) の範囲内。4007 (戦略のひもづけが要再確認) と
-    # 4008 (ロットに別の戦略) は判定しない
+    # 4006 は中長期ファンダ (25%) の範囲内。4007 (戦略のひもづけが要再確認) は判定しない。
+    # 4008 (ロットに別の戦略) はロットごとに見て、中長期ファンダ (25%) の線の上
     episodes = [holding("4001", -10100), holding("4002", -10000), holding("4003", -30000),
                 holding("4004", -30000, split_suspect=True),
                 holding("4006", -20000, trade_idea="中長期ファンダ"),
@@ -295,6 +295,33 @@ def test_保有PFは1保で数え含み損益率に実現損益を混ぜない()
     assert [(r["code_s"], r["stop_loss_pct"], round(r["unrealized_pct"], 1))
             for r in p["over_stop_loss"]] == [("4001", 10.0, -10.1)]
     assert p["exposure"]["date"] == "2026-10-01" and p["exposure"]["ratio_pct"] == 94.5
+
+
+def test_ロットに別の戦略が付いた保有はロットごとに損切り線割れを見る():
+    """平均では線の上でも、別の戦略で買い増したロットが自分の損切り線を割っていれば数える。"""
+    # エピソードは中長期ファンダ (25%)。9/10 の買い増しだけ中期モメンタム (10%)
+    ep = _ep("5001", 1, [("2026-08-03", "buy", 100, 1000, "現物"),
+                         ("2026-09-10", "buy", 100, 1200, "現物")],
+             kind="現物", trade_idea="中長期ファンダ",
+             open_pl={"realized": 0, "unrealized": -10000, "held_qty": 200,
+                      "avg_cost": 1100.0, "return_pct": -4.5})
+    d = trade_review.build_review_dataset(
+        YM, episodes=[ep], exposure_history=[], records=[{"code_s": "5001", "qty": 200}],
+        stocks={"5001": {"price": 1050.0, "stock_name": "銘柄5001"}},
+        generated_at="2026-10-01T00:00:00",
+        fill_strategies={("5001", 2): {"trade_idea": "中期モメンタム"}},
+        closes={"5001": {"2026-08-31": 1000.0, "2026-09-30": 1050.0}},
+        trade_ideas=[{"name": "中期モメンタム", "exit_rule": {"stop_loss_pct": 10}},
+                     {"name": "中長期ファンダ", "exit_rule": {"stop_loss_pct": 25}}])
+    h = d["summary"]["holdings_unrealized"]
+    assert h["month_end_over_stop_loss"] == ["5001|現物|1"]
+    row = h["episodes"][0]
+    assert row["stop_loss_pct"] is None
+    assert [(x["trade_idea"], x["stop_loss_pct"], x["open_date"], round(x["pct"], 1))
+            for x in row["lot_over"]] == [("中期モメンタム", 10.0, "2026-09-10", -12.5)]
+    over = d["portfolio"]["over_stop_loss"]
+    assert [(r["code_s"], [x["open_date"] for x in r["lot_over"]]) for r in over] == [
+        ("5001", ["2026-09-10"])]
 
 
 def test_発掘元は建てた日以前の最後のログを付ける():

@@ -19,7 +19,7 @@ import os
 import re
 import sys
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
@@ -68,6 +68,40 @@ def _stop_loss_widths(episodes: List[Dict[str, Any]], trade_ideas: List[Dict[str
         ok = isinstance(width, (int, float)) and width > 0 and not ep.get("strategy_drift") and not mixed
         widths[ep["episode_key"]] = float(width) if ok else None
     return widths
+
+
+def _lot_over(ep: Dict[str, Any], day: str, price: Optional[float],
+              trade_ideas: List[Dict[str, Any]],
+              fill_strategies: Dict[Any, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """day に建っているロットのうち、そのロットの戦略の損切り線を price が割ったものを返す。
+
+    ロットに別の戦略が付いた取引はエピソード全体で1つの幅と比べられない (_stop_loss_widths) ので、
+    保有中の判定だけロット (往復行) 単位で見る。日次の「防」・保有の点検 (portfolio_review.open_lots)
+    と同じく、往復行にロットの戦略を付けて、建単価からの率をそのロットの損切り幅と比べる。
+    """
+    from webapp import trade_episodes  # 遅延 import (_unrealized_pct と同じ理由)
+
+    if price is None or ep.get("strategy_drift"):
+        return []
+    by_idea = {t.get("name", ""): (t.get("exit_rule") or {}).get("stop_loss_pct")
+               for t in trade_ideas}
+    work = dict(ep, round_trips=trade_episodes.build_round_trips(ep))
+    trade_episodes.attach_lot_strategies(work, fill_strategies)
+    sign = -1 if ep.get("is_short") else 1
+    out = []
+    for r in work["round_trips"]:
+        start = r.get("genbiki_date") or r["open_date"]
+        if start is None or start > day or (r["close_date"] is not None and r["close_date"] <= day):
+            continue
+        width = by_idea.get(r.get("trade_idea") or "")
+        if not isinstance(width, (int, float)) or width <= 0 or not r["open_price"]:
+            continue
+        pct = sign * (price - r["open_price"]) / r["open_price"] * 100.0
+        if pct < -width:
+            out.append({"trade_idea": r["trade_idea"], "stop_loss_pct": float(width),
+                        "open_date": r["open_date"], "qty": r["qty"],
+                        "open_price": r["open_price"], "pct": pct})
+    return out
 
 
 def _days_between(d1: str, d2: str) -> int:
@@ -330,12 +364,15 @@ def _close_at(closes: Dict[str, float], day: str) -> Optional[float]:
 
 def _holdings_unrealized(dates: Dict[str, str], episodes: List[Dict[str, Any]],
                          closes: Dict[str, Dict[str, float]], splits: Dict[str, List[Dict[str, Any]]],
-                         stop_widths: Dict[str, Optional[float]]) -> Dict[str, Any]:
+                         stop_widths: Dict[str, Optional[float]],
+                         lot_over: Callable[..., List[Dict[str, Any]]]) -> Dict[str, Any]:
     """月初・月末に建っていた取引の含み損益を、往復行と終値から復元する (issue #566)。
 
     保有していない側は 0 円 (月中に決済 = 月末 0、月中に建てた = 月初 0)。
     保有している側のどちらかで計算できない取引は、片側だけ数えて値動きが黙って 0 円に
     ならないよう、月初・月末の両方から外して excluded に理由つきで載せる。
+    エピソードの幅が無い取引 (ロットに別の戦略など) は、月末に建っているロットごとに損切り線を見る
+    (lot_over。割ったロットがあれば month_end_over_stop_loss に入れる)。
     """
     from webapp import trade_episodes  # 遅延 import (_unrealized_pct と同じ理由)
 
@@ -369,11 +406,14 @@ def _holdings_unrealized(dates: Dict[str, str], episodes: List[Dict[str, Any]],
             continue
         width = stop_widths[ep["episode_key"]]
         end_pct = end["unrealized"] / end["cost"] * 100.0 if end["cost"] else None
+        lots_over = (lot_over(ep, dates["end"], _close_at(closes.get(ep["code_s"]) or {}, dates["end"]))
+                     if width is None and end["qty"] else [])
         rows.append({
             **base, "kind": ep["kind"], "trade_idea": ep.get("trade_idea") or "",
             "stop_loss_pct": width, "open_date": ep["open_date"],
             "start": start["unrealized"], "end": end["unrealized"],
             "change": end["unrealized"] - start["unrealized"], "end_pct": end_pct,
+            "lot_over": lots_over,
             "status": ("carried" if start["qty"] and end["qty"]
                        else "opened" if end["qty"] else "closed"),
         })
@@ -386,8 +426,8 @@ def _holdings_unrealized(dates: Dict[str, str], episodes: List[Dict[str, Any]],
         "episodes": rows,
         "month_end_over_stop_loss": [
             r["episode_key"] for r in rows
-            if r["stop_loss_pct"] is not None and r["end_pct"] is not None
-            and r["end_pct"] < -r["stop_loss_pct"]],
+            if r["lot_over"] or (r["stop_loss_pct"] is not None and r["end_pct"] is not None
+                                 and r["end_pct"] < -r["stop_loss_pct"])],
     }
 
 
@@ -470,8 +510,13 @@ def _hypotheses(ym: str, episodes: List[Dict[str, Any]],
 
 def _portfolio(episodes: List[Dict[str, Any]], exposure_history: List[Dict[str, Any]],
                records: List[Dict[str, Any]], stocks: Dict[str, Dict[str, Any]],
-               stop_widths: Dict[str, Optional[float]]) -> Dict[str, Any]:
-    """レポートを作った日の保有PF。保有構成は 1保 で数える (保有中エピソードは実保有と一致しない)。"""
+               stop_widths: Dict[str, Optional[float]], today: str,
+               lot_over: Callable[..., List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """レポートを作った日の保有PF。保有構成は 1保 で数える (保有中エピソードは実保有と一致しない)。
+
+    損切り線割れは、エピソードの幅があれば平均の含み損益率で、無ければ (ロットに別の戦略など)
+    今の値段でロットごとに見る (lot_over)。
+    """
     open_eps: Dict[str, List[Dict[str, Any]]] = {}
     for ep in episodes:
         if not ep["closed"] and not ep.get("split_suspect"):
@@ -502,11 +547,14 @@ def _portfolio(episodes: List[Dict[str, Any]], exposure_history: List[Dict[str, 
     over = [
         {"episode_key": ep["episode_key"], "code_s": code_s, "stock_name": names[code_s],
          "kind": ep["kind"], "trade_idea": ep.get("trade_idea") or "",
-         "open_date": ep["open_date"], "stop_loss_pct": width, "unrealized_pct": pct}
+         "open_date": ep["open_date"], "stop_loss_pct": width, "unrealized_pct": pct,
+         "lot_over": lots}
         for code_s, eps in open_eps.items() if code_s in names
         for ep in eps
         for width, pct in [(stop_widths[ep["episode_key"]], _unrealized_pct([ep]))]
-        if width is not None and pct is not None and pct < -width
+        for lots in [lot_over(ep, today, (stocks.get(code_s) or {}).get("price"))
+                     if width is None else []]
+        if lots or (width is not None and pct is not None and pct < -width)
     ]
     latest = max(exposure_history, key=lambda h: h.get("date") or "", default={})
     return {
@@ -520,7 +568,7 @@ def _portfolio(episodes: List[Dict[str, Any]], exposure_history: List[Dict[str, 
         "holding_count": len(holdings),
         "total_value": total,
         "small": {"count": len(small), "value": sum(h["value"] for h in small)},
-        "over_stop_loss": sorted(over, key=lambda r: r["unrealized_pct"]),
+        "over_stop_loss": sorted(over, key=lambda r: (r["unrealized_pct"] is None, r["unrealized_pct"] or 0)),
         "holdings": holdings,
     }
 
@@ -553,6 +601,10 @@ def build_review_dataset(year_month: str, *, episodes: List[Dict[str, Any]],
     log_by_date = {h["date"]: h for h in exposure_history if h.get("date")}
     horizons = {t.get("name", ""): t.get("time_horizon") or "" for t in trade_ideas}
     stop_widths = _stop_loss_widths(episodes, trade_ideas, fill_strategies)
+
+    def lot_over(ep: Dict[str, Any], day: str, price: Optional[float]) -> List[Dict[str, Any]]:
+        return _lot_over(ep, day, price, trade_ideas, fill_strategies)
+
     discoveries = _discoveries(action_logs or [])
 
     # 取引ごとの照合の対象: 当月に完全決済したものと、当月に新規に建てたもの。
@@ -577,11 +629,13 @@ def build_review_dataset(year_month: str, *, episodes: List[Dict[str, Any]],
         "year_month": year_month,
         "generated_at": generated_at,
         "summary": _summary(year_month, closed, episodes, log_by_date, _holdings_unrealized(
-            base_dates(year_month, generated_at), episodes, closes or {}, splits or {}, stop_widths)),
+            base_dates(year_month, generated_at), episodes, closes or {}, splits or {}, stop_widths,
+            lot_over)),
         "trades": {"closed": rows(closed, "close_date"), "opened": rows(opened, "open_date"),
                    "split_suspect_count": len(in_month) - len(targets)},
         "hypotheses": _hypotheses(year_month, episodes, stop_widths),
-        "portfolio": _portfolio(episodes, exposure_history, records, stocks, stop_widths),
+        "portfolio": _portfolio(episodes, exposure_history, records, stocks, stop_widths,
+                                generated_at[:10], lot_over),
     }
 
 
