@@ -577,6 +577,24 @@ class TestPhase2ApplyRecords:
         assert applied["action"] == "新規IN(自動)"
         assert "GARP" in applied["detail"]  # 適用した戦略が分かるようにする (issue #397)
 
+    def test_new_in_copies_strategy_to_episode_imported_first(self, tmp_path, db_path):
+        """約定を先に取り込んだ後、確認画面で戦略を選んで新規INしたら、取引にも戦略が付く。"""
+        ps.seed_trade_ideas(db_path=db_path)
+        ps.add_to_watch("4970", db_path=db_path)
+        ps.transition_status("4970", "2準", db_path=db_path)
+        ps.ensure_strategy_history_baseline(db_path=db_path)
+        with ps.ShelveDB(ps._resolve_db_path(db_path)) as db:
+            db[ps.KEY_STRATEGY_HISTORY_META] = {"started": "2026-08-01"}
+        ps.append_fill(ps.create_fill(
+            "4970", trade_date="2026-08-10", side="buy", qty=100, price=1000.0, amount=100000,
+            trade_kind="信用", dedup_key="4970|2026-08-10|buy", broker="SBI"), db_path=db_path)
+
+        ic.import_csvs(self._paths(tmp_path), "2026-08-10", dry_run=False, apply_records=True,
+                       overrides={"4970": {"trade_idea": "GARP"}}, db_path=db_path)
+
+        strategies = ps.list_episode_strategies(db_path=db_path)
+        assert [v["trade_idea"] for k, v in strategies.items() if k.startswith("4970|")] == ["GARP"]
+
     def test_new_in_skipped_when_trade_idea_missing(self, tmp_path, db_path):
         """2準 かつ trade_idea 未設定 -> 何もしない。次回取込でまた候補に出る。"""
         ps.add_to_watch("4970", db_path=db_path)

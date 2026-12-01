@@ -1104,6 +1104,13 @@ def _sync_records(
                     "detail": f"qty={merged_qty}",
                 })
 
+    # 取引 (エピソード) への戦略の写しは約定の取込でしか走らないため、約定を先に
+    # 取り込むと、ここで選んだ戦略が取引に付かず損切り線が出ない。新規INしたらここでも写す (冪等)
+    if any(a["action"] in ("新規IN(自動)", "登録+新規IN(自動)") for a in applied):
+        from webapp import trade_episodes
+
+        trade_episodes.assign_entry_strategies(db_path=db_path)
+
     log_print("import_portfolio_csv: record 反映完了", f"件数={len(applied)}")
     return applied
 
