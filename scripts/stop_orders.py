@@ -48,7 +48,7 @@ _LIMIT_RE = re.compile(r"指値([\d,]+(?:\.\d+)?)円")
 _EXPIRY_RE = re.compile(r"(\d{4})/(\d{1,2})/(\d{1,2})")
 
 STATUSES = ("missing", "inactive_only", "short", "covered", "unconfirmed")
-STATUS_LABEL = {"missing": "逆指値なし", "inactive_only": "無効だけ", "short": "株数不足",
+STATUS_LABEL = {"missing": "逆指値なし", "inactive_only": "無効・期限切れだけ", "short": "株数不足",
                 "covered": "確認済み", "unconfirmed": "未確認"}
 
 
@@ -267,7 +267,9 @@ def build_coverage(holdings: List[Dict[str, Any]], strategies: Dict[str, Optiona
         price = u["price"] or line.get("close")
         mine = [o for o in orders if (o["code_s"], o["broker"], o["account_class"], o["kind"])
                 == (code_s, broker, acc, kind)]
-        active = [o for o in mine if o["active"] and o["remaining_qty"] > 0]
+        # 取り込んだ後の日に突き合わせ直すと、その間に期限が切れた注文が残っている。無効と同じに扱う
+        active = [o for o in mine if o["active"] and o["remaining_qty"] > 0
+                  and not (o["expiry"] and o["expiry"] < today)]
         protected = sum(o["remaining_qty"] for o in active)
         if broker != "楽天" or snapshot is None:
             status = "unconfirmed"

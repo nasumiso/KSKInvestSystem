@@ -68,6 +68,7 @@ def test_玉ごとの判定とカバー率():
         {"code_s": "1002", "broker": "楽天", "account": "特定", "kind": "信用", "qty": 200, "price": 1000.0},
         {"code_s": "1003", "broker": "楽天", "account": "特定", "kind": "信用", "qty": 100, "price": 1000.0},
         {"code_s": "1004", "broker": "楽天", "account": "特定", "kind": "信用", "qty": 100, "price": 1000.0},
+        {"code_s": "1010", "broker": "楽天", "account": "特定", "kind": "信用", "qty": 100, "price": 1000.0},
         {"code_s": "1005", "broker": "SBI", "account": "特定", "kind": "信用", "qty": 100, "price": 1000.0},
         # NISA の現物に課税口座の注文は当たらない
         {"code_s": "1006", "broker": "楽天", "account": "NISA成長投資枠", "kind": "現物", "qty": 100, "price": 1000.0},
@@ -81,6 +82,7 @@ def test_玉ごとの判定とカバー率():
         _order("1001", 100, expiry="2026-12-05"),
         _order("1002", 100),
         _order("1003", 100, active=False),
+        _order("1004", 100, expiry="2026-11-30"),  # 取り込んだ後に期限が切れた
         _order("1006", 100, kind="現物"),
         _order("1005", 100),  # 楽天の注文では SBI の建玉を守れない
     ]}
@@ -88,13 +90,13 @@ def test_玉ごとの判定とカバー率():
                                    {"1001": {"stop_loss_line": 950.0}}, "2026-12-01")
     status = {(i["code_s"], i["broker"]): i["status"] for i in r["items"]}
     assert status == {("1001", "楽天"): "covered", ("1002", "楽天"): "short",
-                      ("1003", "楽天"): "inactive_only", ("1004", "楽天"): "missing",
-                      ("1005", "SBI"): "unconfirmed", ("1006", "楽天"): "missing"}
+                      ("1003", "楽天"): "inactive_only", ("1004", "楽天"): "inactive_only",
+                      ("1005", "SBI"): "unconfirmed", ("1010", "楽天"): "missing", ("1006", "楽天"): "missing"}
     assert [x["code_s"] for x in r["excluded"]] == ["1007"]
     assert [x["code_s"] for x in r["strategy_unknown"]] == ["1008"]
-    # 対象 70万のうち守られているのは 1001 の10万 + 1002 の半分の10万。未確認の10万も分母に入る
-    assert r["coverage_pct"] == pytest.approx(20 / 70 * 100)
-    assert r["unconfirmed_pct"] == pytest.approx(10 / 70 * 100)
+    # 対象 80万のうち守られているのは 1001 の10万 + 1002 の半分の10万。未確認の10万も分母に入る
+    assert r["coverage_pct"] == pytest.approx(20 / 80 * 100)
+    assert r["unconfirmed_pct"] == pytest.approx(10 / 80 * 100)
     assert r["expiring"] == 1
     assert r["items"][0]["trigger_vs_line_pct"] == pytest.approx((900 / 950 - 1) * 100)
     assert sorted((o["code_s"], o["account_class"]) for o in r["orphans"]) == [("1005", "課税"), ("1006", "課税")]
