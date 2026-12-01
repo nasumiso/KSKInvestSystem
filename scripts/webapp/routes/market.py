@@ -6,6 +6,7 @@ POST /market/theme_news/run          : theme-news skill を非同期起動 (issu
 GET  /market/theme_news/status       : theme-news 実行状況を JSON で返す (issue #165)
 """
 
+import html as html_mod
 import json
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from flask import Blueprint, jsonify, render_template, request, url_for
 
+import market_state
 import theme_breakout
 from ks_util import (
     get_price_day,
@@ -185,11 +187,43 @@ def _load_breakout() -> Optional[Dict[str, Any]]:
         return None
 
 
+def _inject_market_state_helpers(body: str, legend_html: str) -> str:
+    """市場テーブル直上に折りたたみ凡例を差し込み、未付与の列ヘッダーにツールチップを補完する。"""
+    if not body:
+        return body
+    if legend_html and "market-state-legend" not in body:
+        body = body.replace(
+            '<table class="market-table">',
+            legend_html + '<table class="market-table">',
+            1,
+        )
+    tips = market_state.MARKET_HEADER_TOOLTIPS
+    header_replacements = (
+        ('<th class="col-dd">DD</th>', "col-dd", "dd", "DD"),
+        ('<th class="col-ftd">FTD/ラリー</th>', "col-ftd", "ftd", "FTD/ラリー"),
+        ('<th class="col-state">市場状態</th>', "col-state", "state", "市場状態"),
+    )
+    for bare_th, cls_name, tip_key, label in header_replacements:
+        if bare_th in body:
+            tip_escaped = html_mod.escape(tips[tip_key])
+            body = body.replace(
+                bare_th,
+                f'<th class="{cls_name}" data-tap-explain title="{tip_escaped}">{label}</th>',
+                1,
+            )
+    return body
+
+
 @market_bp.route("/market", methods=["GET"])
 def market_page():
     """市場データページ。静的 market_data.html (決算日セクション除く) と theme-news を表示する。"""
     market_parts = get_market_html_parts()
     if market_parts.get("available"):
+        legend_html = render_template(
+            "_market_state_legend.html",
+            legend=market_state.get_market_state_legend(),
+        )
+        body = _inject_market_state_helpers(market_parts.get("body", ""), legend_html)
         theme_summary_link_html = (
             '<h2>テーマランク</h2>'
             '<div style="margin:-0.2em 0 0.9em 0;">'
@@ -199,7 +233,7 @@ def market_page():
             'title="セクター別 RS サマリーを別ページで開く">📊 セクターサマリーを見る</a>'
             "</div>"
         )
-        market_parts["body"] = market_parts.get("body", "").replace(
+        market_parts["body"] = body.replace(
             "<h2>テーマランク</h2>", theme_summary_link_html, 1
         )
     try:

@@ -1987,14 +1987,20 @@ def _html_market(market_db):
         return ""
 
     indicators_html = _html_market_indicators(market_db)
+    tips = market_state.MARKET_HEADER_TOOLTIPS
     header_static = (
         '<table class="market-table">\n'
         '<thead><tr>\n'
         '  <th>市場名</th><th class="col-rs" title="市場RS（倍率）">市場RS</th><th class="col-trend">トレンド</th>\n'
-        '  <th class="col-dd">DD</th><th class="col-ftd">FTD/ラリー</th>\n'
-        '  <th class="col-state">市場状態</th>\n'
+        '  <th class="col-dd" data-tap-explain title="%s">DD</th>'
+        '<th class="col-ftd" data-tap-explain title="%s">FTD/ラリー</th>\n'
+        '  <th class="col-state" data-tap-explain title="%s">市場状態</th>\n'
         '</tr></thead>\n'
         '<tbody>'
+    ) % (
+        html_mod.escape(tips["dd"]),
+        html_mod.escape(tips["ftd"]),
+        html_mod.escape(tips["state"]),
     )
     header = '<h2>市場</h2>\n' + indicators_html + header_static
     return header + '\n'.join(rows_html) + '\n</tbody></table>'

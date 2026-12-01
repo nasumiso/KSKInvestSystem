@@ -439,11 +439,17 @@ class TestHtmlMarket:
         assert 'trend-bg-strong' in result or 'trend-bg-good' in result
 
     def test_market_table_header(self):
-        """テーブルヘッダーが含まれる (Part B: DD/FTD 列名改修 + 列幅 class 追加)"""
+        """テーブルヘッダーが含まれる (DD/FTD/市場状態に説明ツールチップと data-tap-explain 付き)"""
         result = make_market_db._html_market(self._make_market_db())
         assert 'market-table' in result
-        assert '<th class="col-dd">DD</th>' in result
-        assert '<th class="col-ftd">FTD/ラリー</th>' in result
+        for cls_name, label, expected_fragment in [
+            ("col-dd", "DD", "ディストリビューションデー"),
+            ("col-ftd", "FTD/ラリー", "FTD"),
+            ("col-state", "市場状態", "市場の3状態"),
+        ]:
+            assert f'<th class="{cls_name}" data-tap-explain title="' in result
+            assert f'>{label}</th>' in result
+            assert expected_fragment in result
 
     def test_fear_and_greed_summary(self):
         """Fear & Greed サマリーが市場テーブル前に表示される"""

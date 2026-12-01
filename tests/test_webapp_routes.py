@@ -1486,6 +1486,41 @@ class TestMarketRouteThemeBreakout:
             assert "発掘元:日次レポート テーマ=半導体 日付=2026-10-23" in html
 
 
+class TestMarketRouteStateLegend:
+    """/market の市場ステート折りたたみ凡例と列ヘッダーツールチップ補完。"""
+
+    def test_legend_injected_and_legacy_headers_enriched(self, client, monkeypatch):
+        from webapp.routes import market as _market_route
+
+        legacy_body = (
+            '<h2>市場</h2>\n'
+            '<table class="market-table">\n'
+            '<thead><tr>\n'
+            '  <th class="col-dd">DD</th><th class="col-ftd">FTD/ラリー</th>\n'
+            '  <th class="col-state">市場状態</th>\n'
+            '</tr></thead><tbody></tbody></table>'
+        )
+        monkeypatch.setattr(
+            _market_route,
+            "get_market_html_parts",
+            lambda: {"available": True, "css": "", "header": "", "body": legacy_body},
+        )
+        resp = client.get("/market")
+        assert resp.status_code == 200
+        html = resp.data.decode()
+
+        # 初期閉じの折りたたみ凡例が market-table の直前に差し込まれる
+        assert '<details class="market-state-legend"' in html
+        assert '<details class="market-state-legend" open' not in html
+        assert html.index('class="market-state-legend"') < html.index('<table class="market-table">')
+        for keyword in ("市場ステート凡例", "上昇トレンド", "圧力下", "調整相場", "25取引日", "Day 4"):
+            assert keyword in html
+
+        # 未再生成の静的HTMLでも列ヘッダーに data-tap-explain + title が補完される
+        for cls_name in ("col-dd", "col-ftd", "col-state"):
+            assert f'<th class="{cls_name}" data-tap-explain title="' in html
+
+
 class TestMarketRouteCalendar:
     """issue #165: /market に株カレンダーを表示する。
 

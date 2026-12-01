@@ -1,0 +1,17 @@
+{# 市場ステート (DD・FTD/ラリー・市場状態) の折りたたみ凡例 (初期は閉じる)。
+   文言の出典は market_state.get_market_state_legend() のみ。 #}
+<details class="market-state-legend" style="margin:0.3em 0 0.5em;font-size:0.78em;color:#555;">
+  <summary style="cursor:pointer;color:#666;">市場ステート凡例（DD・FTD/ラリー・市場状態）</summary>
+  <div style="margin:0.35em 0 0.2em;padding:0.5em 0.75em;background:#fafafa;border:1px solid #e0e0e0;border-radius:5px;display:flex;flex-wrap:wrap;gap:0.8em 1.8em;line-height:1.55;">
+    {%- for sec in legend %}
+    <div style="min-width:17em;flex:1;">
+      <div><b>{{ sec.title }}</b></div>
+      <ul style="margin:0.15em 0 0;padding-left:1.3em;">
+        {%- for key, body in sec["items"] %}
+        <li><b>{{ key }}</b>: {{ body }}</li>
+        {%- endfor %}
+      </ul>
+    </div>
+    {%- endfor %}
+  </div>
+</details>

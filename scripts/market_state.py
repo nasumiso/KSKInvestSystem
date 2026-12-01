@@ -346,6 +346,82 @@ STATE_CSS_CLASS = {
     MARKET_IN_CORRECTION: "state-correction",
 }
 
+_DD_RECOVERY_PCT = round((DD_RECOVERY_RATIO - 1.0) * 100)
+_FTD_MIN_DAY = FTD_MIN_DAYS_FROM_RALLY_START + 1
+
+# /market テーブル列ヘッダー用の短いツールチップ (定数と同期)
+MARKET_HEADER_TOOLTIPS = {
+    "dd": (
+        f"ディストリビューションデー (機関の売り抜け日: 前日比-0.2%以下かつ出来高増、ストーリング含む)。\n"
+        f"直近{DD_EXPIRY_DAYS}営業日内の有効数。"
+        f"{DD_THRESHOLD_TO_PRESSURE}で圧力下、{DD_THRESHOLD_TO_CORRECTION}で調整相場。"
+    ),
+    "ftd": (
+        f"調整相場中はラリー経過日数 (Day N)、それ以外は直近FTD成立日。\n"
+        f"FTD: Day {_FTD_MIN_DAY}以降に前日比+{FTD_GAIN_THRESHOLD:.1f}%以上かつ出来高増で上昇トレンド復帰。"
+    ),
+    "state": (
+        f"市場の3状態 (DDと週足10MA乖離で自動判定)。\n"
+        f"上昇トレンド: 通常 / "
+        f"圧力下: DD {DD_THRESHOLD_TO_PRESSURE}〜{DD_THRESHOLD_TO_CORRECTION - 1}または10週MA明確割れ / "
+        f"調整相場: DD {DD_THRESHOLD_TO_CORRECTION}+またはDD {DD_THRESHOLD_TO_PRESSURE}+＆10週MA明確割れ。"
+    ),
+}
+
+
+def get_market_state_legend():
+    """折りたたみ凡例用の説明データ (定数から動的に組み立てる)。"""
+    return [
+        {
+            "title": "市場状態（3状態と遷移）",
+            "items": [
+                (
+                    STATE_LABEL[CONFIRMED_UPTREND],
+                    f"通常運転 (有効DD < {DD_THRESHOLD_TO_CONFIRMED_FROM_PRESSURE} かつ 10週MA明確割れなし)",
+                ),
+                (
+                    STATE_LABEL[UPTREND_UNDER_PRESSURE],
+                    f"警戒 (有効DD {DD_THRESHOLD_TO_PRESSURE}〜{DD_THRESHOLD_TO_CORRECTION - 1}、"
+                    f"または 10週MA乖離 {WEEKLY_10MA_BREAK_THRESHOLD:.1f}%以下)",
+                ),
+                (
+                    STATE_LABEL[MARKET_IN_CORRECTION],
+                    f"防御優先 (有効DD {DD_THRESHOLD_TO_CORRECTION}以上、"
+                    f"または 有効DD {DD_THRESHOLD_TO_PRESSURE}以上＋10週MA乖離 {WEEKLY_10MA_BREAK_THRESHOLD:.1f}%以下)。"
+                    "復帰は FTD 成立のみ",
+                ),
+            ],
+        },
+        {
+            "title": "DD（ディストリビューションデー）",
+            "items": [
+                ("発生", "前日比 -0.2%以下 かつ 出来高増 (高値圏のストーリング含む)"),
+                (
+                    "失効",
+                    f"{DD_EXPIRY_DAYS}取引日経過 / 発生日終値から +{_DD_RECOVERY_PCT}%上昇 / FTD成立でリセット",
+                ),
+                (
+                    "見方",
+                    f"「有効数 / {DD_THRESHOLD_TO_CORRECTION}」。"
+                    f"黄＝圧力下水準 ({DD_THRESHOLD_TO_PRESSURE}〜{DD_THRESHOLD_TO_CORRECTION - 1})、"
+                    f"赤＝調整水準 ({DD_THRESHOLD_TO_CORRECTION}+)",
+                ),
+            ],
+        },
+        {
+            "title": "FTD / ラリー",
+            "items": [
+                ("ラリー", "調整相場中の反発試行。前日比プラスで Day 1、開始日安値を割るとリセット"),
+                (
+                    "FTD",
+                    f"ラリー Day {_FTD_MIN_DAY} 以降に前日比 +{FTD_GAIN_THRESHOLD:.1f}%以上 かつ 出来高増"
+                    " (安値割れなし) → 上昇トレンドへ復帰",
+                ),
+                ("見方", "調整中は「ラリー Day N」、それ以外は直近 FTD 成立日を表示"),
+            ],
+        },
+    ]
+
 
 def format_state_label(state):
     """state 値を日本語ラベルに変換する。未知の値は元値を返す。"""
