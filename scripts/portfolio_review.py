@@ -291,7 +291,8 @@ def build_review_dataset(*, today: str, generated_at: str,
                          kessan_dates: Dict[str, List[str]],
                          strategy_histories: Dict[str, List[Dict[str, Any]]],
                          previous: Optional[Dict[str, Any]] = None,
-                         closes: Optional[Dict[str, Dict[str, float]]] = None) -> Dict[str, Any]:
+                         closes: Optional[Dict[str, Dict[str, float]]] = None,
+                         stop_check: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """点検に渡す数字を作る (DB を読まない)。
 
     Args:
@@ -306,6 +307,7 @@ def build_review_dataset(*, today: str, generated_at: str,
         strategy_histories: 保有銘柄の戦略の変更履歴 {code_s: [...]}
         previous: 前回の保存 {"date", "dataset", "decisions"} か None
         closes: 前回の日付より後の終値 {code_s: {"YYYY-MM-DD": 終値}} (価格の線の照合用)
+        stop_check: 直近の逆指値の突き合わせ (stop_orders の last_check.json、issue #626) か None
     """
     stop_widths = trade_review._stop_loss_widths(episodes, trade_ideas, fill_strategies)
     pf = trade_review._portfolio(
@@ -446,6 +448,13 @@ def build_review_dataset(*, today: str, generated_at: str,
         "hypothesis": {"stale_ratings": stale, "materials": materials},
         "upcoming": upcoming,
         "lots": lots,
+        # 逆指値の突き合わせ (issue #626)。確認済みの玉は落とし、要約と直すべき玉だけ渡す
+        "stop_orders": ({k: stop_check.get(k) for k in (
+            "checked_at", "fetched_at", "holdings_basis", "coverage_pct", "unconfirmed_pct",
+            "counts", "orphans", "unparsed")}
+            | {"items": [i for i in stop_check.get("items") or []
+                         if i.get("status") != "covered" or i.get("expiring")]}
+            if stop_check else None),
     }
 
 
@@ -535,6 +544,7 @@ def _load_inputs() -> Dict[str, Any]:
     import exposure_guide
     import gyoseki
     import stock_ratings
+    import stop_orders
     from webapp import action_queue, helpers, trade_episodes
 
     today = date.today().isoformat()
@@ -576,6 +586,7 @@ def _load_inputs() -> Dict[str, Any]:
         "strategy_histories": {c: ps.list_strategy_history(c) for c in codes},
         "previous": previous,
         "closes": closes,
+        "stop_check": stop_orders.load_json("last_check.json"),
     }
 
 
