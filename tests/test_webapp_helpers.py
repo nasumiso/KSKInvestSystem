@@ -3301,7 +3301,9 @@ class TestPriceRsSparkline:
         daily_stock = [(new_day, 200.0)] if has_new_daily_stock else [(latest_friday, 120.0)]
         daily_topix = [(new_day, 1100.0)] if has_new_daily_topix else [(latest_friday, 1095.0)]
 
-        stock = {"price_week_log": stock_week, "price_log": daily_stock}
+        # 右上は RSスコアだけを描く (issue #624) ので、描ける RSスコア履歴を持たせる
+        rank_log = [(latest_friday - timedelta(days=7 * i), 60.0 + i) for i in range(5)]
+        stock = {"price_week_log": stock_week, "price_log": daily_stock, "rs_rank_log": rank_log}
         market_db = {"topix": {"price_week_log": topix_week, "price_log": daily_topix}}
 
         payload = helpers.build_stock_chart_payload(stock, market_db, mode="full")
@@ -3312,7 +3314,8 @@ class TestPriceRsSparkline:
             return
         assert payload["svg"] != ""
         assert "<svg" in payload["svg"]
-        assert "週" in payload["tooltip"]  # 週足表記
+        assert payload["tooltip"].startswith("RSスコア")
+        assert "RSライン" not in payload["svg"]  # RSライン は2年の週足へ移した (issue #624)
         if expect_provisional:
             # 末尾日付ラベルが日足 new_day (5/19) の表記
             assert new_day.strftime("%m/%d") in payload["svg"]
@@ -4959,3 +4962,57 @@ def test_weekly_chart_html(monkeypatch):
     payload = json.loads(re.search(r'class="wk-data">(.*)</script>', out).group(1))
     assert len(payload["weeks"]) == 12 and payload["splits_known"] is True
     assert "週足のデータがありません" in weekly_chart.render_weekly_chart_html(None)
+
+
+# ---- 週足の RSライン と信用の段の見出し (issue #624) ----
+
+@pytest.mark.parametrize("with_topix, credit_weeks, label", [
+    (True, None, "信用残の記録なし"),
+    (False, [58, 59], "信用残 11/20〜"),   # 途中から始まる銘柄は始まりの週末を出す
+])
+def test_weekly_chart_rs_line(monkeypatch, with_topix, credit_weeks, label):
+    """RSライン は同じ週の TOPIX連動ETF で割り、52週新高値の週にだけ青い点。ETF が無ければ描かない"""
+    import credit_history
+    import price
+    from datetime import timedelta
+    from webapp import weekly_chart
+
+    mondays = [date(2025, 10, 6) + timedelta(weeks=i) for i in range(60)]
+    # 52週目までは 100〜104 を繰り返し、57週目だけ 110 (それまでの最大を超える)
+    closes = [100.0 + i % 5 if i < 52 else (110.0 if i == 57 else 100.0) for i in range(60)]
+    bars = [{"date": d, "o": c, "h": c, "l": c, "c": c, "v": 1.0} for d, c in zip(mondays, closes)]
+    topix = [{"date": d, "o": 50.0, "h": 50.0, "l": 50.0, "c": 50.0, "v": 1.0} for d in mondays]
+    monkeypatch.setattr(weekly_chart, "_read_weekly_bars",
+                        lambda c: (topix if with_topix else []) if c == price.TOPIX_WEEKLY_CODE else bars)
+    monkeypatch.setattr(weekly_chart, "_read_daily_closes", lambda c: {})
+    monkeypatch.setattr(price, "load_weekly_splits", lambda c: [])
+    monkeypatch.setattr(helpers, "_episode_kessan_events", lambda *a: [])
+    rows = [{"date": (mondays[i] + timedelta(days=4)).isoformat(), "buy_shares": 100, "sell_shares": 10,
+             "ratio": 10.0, "avg_cost": None, "eval_rate": None} for i in (credit_weeks or [])]
+    monkeypatch.setattr(credit_history, "chart_rows", lambda *a: rows)
+
+    data = weekly_chart.build_weekly_chart_data("9999")
+    weeks = data["weeks"]
+    if with_topix:
+        assert weeks[57]["rs"] == pytest.approx(110.0 / 50.0)
+        assert [i for i, w in enumerate(weeks) if w["rs_high"]] == [57]
+    else:
+        assert all(w["rs"] is None and not w["rs_high"] for w in weeks)
+    out = weekly_chart.render_weekly_chart_html(data)
+    assert ('class="wk-rs"' in out) is with_topix
+    assert out.count('r="3"') == (1 if with_topix else 0)
+    assert ">%s</text>" % label in out
+
+
+def test_full_chart_without_rs_line():
+    """銘柄詳細の右上は RSライン を外し、RSスコアとその tooltip だけ残す (issue #624)"""
+    from datetime import timedelta
+    base = date(2026, 5, 15)
+    price_log = [(base - timedelta(weeks=i), 100.0 + i) for i in range(21)]
+    rs_line = [(base - timedelta(weeks=i), 1.5 - i * 0.01) for i in range(21)]
+    rank_log = [(base - timedelta(weeks=i), 70.0 - i) for i in range(5)]
+    svg, tooltip = helpers.build_price_rs_chart_full(
+        price_log, rs_line, has_blue_dot=True, rs_rank_log=rank_log, show_rs_line=False)
+    assert "RSライン" not in svg and "RSライン" not in tooltip
+    assert "RSスコア（右軸）" in svg and tooltip == "RSスコア（0〜100）: 70"
+    assert 'r="4.0"' not in svg and 'r="4"' not in svg  # Blue Dot も出さない

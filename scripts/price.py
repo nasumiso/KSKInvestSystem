@@ -2193,6 +2193,10 @@ def get_price_data_yahoo(code_s, stock, upd=UPD_INTERVAL):
 # 市場指数コード（Kabutan固有、yfinanceでは無効）
 _MARKET_INDEX_CODES = {"0000", "0010", "0012", "0800", "0802"}
 
+# 週足の RSライン (チャート一覧・銘柄詳細、issue #624) の分母にする TOPIX 連動ETF。
+# 指数 (0010) は yfinance で取れず株探の週足は25週しか無いので、2年分を ETF の週足キャッシュで持つ
+TOPIX_WEEKLY_CODE = "1306"
+
 
 def get_weekly_price_data(code_s, stock={}, upd=UPD_INTERVAL, prices=[]):
     """週次データからRSを返す

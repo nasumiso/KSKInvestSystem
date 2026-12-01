@@ -331,6 +331,12 @@ class TestDetailRoute:
         resp = client.get("/stock/3496")
         assert resp.status_code == 200
 
+    def test_detail_weekly_chart_section(self, client):
+        """評価台帳の後に週足の節を置き、共通の JS で週足を読み込む (issue #624)"""
+        html = client.get("/stock/3496").data.decode()
+        assert html.index('id="rating-section"') < html.index('id="weekly-chart-section"')
+        assert "weekly_chart.js" in html and 'WeeklyChart.load(' in html
+
     def test_detail_shows_record_info(self, client):
         resp = client.get("/stock/3496")
         html = resp.data.decode()

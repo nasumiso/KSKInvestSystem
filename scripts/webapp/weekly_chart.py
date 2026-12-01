@@ -20,6 +20,9 @@ MA_WINDOWS = (10, 30, 40)
 MA_COLORS = {10: "#e90", 30: "#090", 40: "#909"}
 UP_COLOR, DOWN_COLOR = "#d33", "#27c"  # LLM 用の絵と同じ
 BUY_COLOR, SELL_COLOR, RATE_COLOR = "#c0392b", "#2c6fa0", "#b8860b"
+RS_COLOR = "#1976d2"
+RS_HIGH_WEEKS = 52  # RSライン の新高値を見る期間 (MarketSmith の青い点と同じ52週)
+RS_BAND = (0.68, 0.97)  # RSライン を置く、価格の段の中の縦の範囲 (上からの割合)
 
 # 段の配置 (viewBox の座標)。高さは 価格:出来高:信用 = 3:1:1
 W = 760
@@ -79,6 +82,32 @@ def _week_key(d: date) -> tuple:
     return tuple(d.isocalendar()[:2])
 
 
+def _rs_series(bars: List[Dict[str, Any]]) -> List[Optional[float]]:
+    """週足の RSライン (issue #624)。銘柄の終値 ÷ TOPIX連動ETF の終値を、同じ ISO 週どうしで割る。
+
+    どちらも yfinance の配当調整済み・確定週の週足キャッシュなので、配当と月曜ラベルがそろう。
+    ETF のキャッシュが無い週は None。
+    """
+    import price
+
+    topix = {_week_key(b["date"]): b["c"] for b in _read_weekly_bars(price.TOPIX_WEEKLY_CODE)}
+    out = []
+    for b in bars:
+        t = topix.get(_week_key(b["date"]))
+        out.append(b["c"] / t if t else None)
+    return out
+
+
+def _rs_highs(rs: List[Optional[float]]) -> List[bool]:
+    """直前 RS_HIGH_WEEKS 週の RSライン の最大以上を付けた週。直前に値が全部そろう週だけ判定する。"""
+    out = []
+    for i, v in enumerate(rs):
+        prior = rs[i - RS_HIGH_WEEKS:i] if i >= RS_HIGH_WEEKS else []
+        out.append(v is not None and len(prior) == RS_HIGH_WEEKS
+                   and None not in prior and v >= max(prior))
+    return out
+
+
 def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
     """チャート1銘柄分のデータ。週足が MIN_WEEKS 本に満たなければ None。
 
@@ -94,6 +123,8 @@ def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
         return None
     closes = [b["c"] for b in bars]
     mas = {w: _moving_average(closes, w) for w in MA_WINDOWS}
+    rs = _rs_series(bars)
+    rs_highs = _rs_highs(rs)
 
     splits = price.load_weekly_splits(code_s)
     daily = _read_daily_closes(code_s)
@@ -109,6 +140,7 @@ def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
             **{"ma%d" % w: mas[w][i] for w in MA_WINDOWS},
             "buy": cr.get("buy_shares"), "sell": cr.get("sell_shares"), "ratio": cr.get("ratio"),
             "avg_cost": cr.get("avg_cost"), "eval_rate": cr.get("eval_rate"),
+            "rs": rs[i], "rs_high": rs_highs[i],
         })
 
     # 週の途中の最新値: 最新の確定週より後の、日足の終値と信用残
@@ -166,6 +198,17 @@ def _polyline(points: List[Optional[tuple]], color: str, width: float = 1.3, das
         color, width, attr, " ".join("%s,%s" % (_f(x), _f(y)) for x, y in pts))
 
 
+def _credit_label(weeks: List[Dict[str, Any]]) -> str:
+    """信用の段の見出し。記録が無い・途中から始まる銘柄を、少ない・問題ないと読み違えないため (issue #624)。"""
+    first = next((w for w in weeks if w["buy"] is not None or w["sell"] is not None), None)
+    if first is None:
+        return "信用残の記録なし"
+    if first is weeks[0]:
+        return "信用残"
+    d = date.fromisoformat(first["date"]) + timedelta(days=4)  # 凡例と同じく週末 (金曜) の日付で出す
+    return "信用残 %d/%d〜" % (d.month, d.day)
+
+
 def render_weekly_chart_html(data: Optional[Dict[str, Any]]) -> str:
     """SVG と、凡例・ホバー用の JSON をまとめた HTML 断片を返す。"""
     if not data:
@@ -220,6 +263,22 @@ def render_weekly_chart_html(data: Optional[Dict[str, Any]]) -> str:
                               for x, w in zip(xs, weeks)], MA_COLORS[win]))
     out.append(_polyline([(x, py(w["avg_cost"])) if w["avg_cost"] else None
                           for x, w in zip(xs, weeks)], "#333", 1.4, "4,3"))
+    # RSライン: 価格の段の下の帯に、最小〜最大を線形で当てる (形を見る線なので目盛りは付けない)
+    rs_vals = [w["rs"] for w in weeks if w.get("rs") is not None]
+    if len(rs_vals) >= 2:
+        r_lo, r_hi = min(rs_vals), max(rs_vals)
+        band_top, band_bot = price_top + PRICE_H * RS_BAND[0], price_top + PRICE_H * RS_BAND[1]
+
+        def rsy(v):
+            return band_bot - ((v - r_lo) / (r_hi - r_lo) if r_hi > r_lo else 0.5) * (band_bot - band_top)
+
+        out.append('<g class="wk-rs"><title>RSライン (対TOPIX、青い点は52週新高値)</title>%s' % _polyline(
+            [(x, rsy(w["rs"])) if w.get("rs") is not None else None for x, w in zip(xs, weeks)],
+            RS_COLOR, 1.1).replace("<polyline", '<polyline stroke-opacity="0.7"'))
+        for x, w in zip(xs, weeks):
+            if w.get("rs_high"):
+                out.append('<circle cx="%s" cy="%s" r="3" fill="%s"/>' % (_f(x), _f(rsy(w["rs"])), RS_COLOR))
+        out.append('</g>')
     # 右の軸に最新の終値の札
     last = weeks[-1]
     tag_y = py(last["c"])
@@ -245,7 +304,8 @@ def render_weekly_chart_html(data: Optional[Dict[str, Any]]) -> str:
     # ---- 信用の段 (左に株数、右に評価損益率の%)
     out.append('<rect x="%d" y="%d" width="%d" height="%d" fill="#fff" stroke="#ccc"/>' % (
         LEFT, credit_top, plot_w, CREDIT_H))
-    out.append('<text x="%d" y="%d" font-size="10" fill="#777">信用残</text>' % (LEFT + 4, credit_top + 12))
+    out.append('<text x="%d" y="%d" font-size="10" fill="#777">%s</text>' % (
+        LEFT + 4, credit_top + 12, _credit_label(weeks)))
     shares = [w[k] for w in weeks for k in ("buy", "sell") if w[k] is not None]
     if shares:
         smax = max(shares) * 1.08 or 1.0
