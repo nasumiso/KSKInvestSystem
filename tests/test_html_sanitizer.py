@@ -103,6 +103,20 @@ class TestSanitizeHtml:
         assert "&amp;" in result
         assert "&gt;" in result
 
+    @pytest.mark.parametrize(
+        "html, expected",
+        [
+            # セミコロンの無い & は実体参照ではない (M&A が M&A; に化けていた)
+            ("M&A 利益", "M&amp;A 利益"),
+            ("4QはM&Aを含めた", "4QはM&amp;Aを含めた"),
+            ("R&D", "R&amp;D"),
+            # 正しい実体参照・文字参照はそのまま
+            ("a&amp;b &lt;x&gt; &nbsp; &#169; &#x41;", "a&amp;b &lt;x&gt; &nbsp; &#169; &#x41;"),
+        ],
+    )
+    def test_bare_ampersand_not_turned_into_entity(self, html, expected):
+        assert sanitize_html(html) == expected
+
     def test_newlines_preserved(self):
         result = sanitize_html("line1\nline2\nline3")
         assert "line1\nline2\nline3" in result
