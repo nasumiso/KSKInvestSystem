@@ -23,6 +23,7 @@ import csv
 import datetime
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -48,10 +49,37 @@ _LIMIT_RE = re.compile(r"指値([\d,]+(?:\.\d+)?)円")
 _EXPIRY_RE = re.compile(r"(\d{4})/(\d{1,2})/(\d{1,2})")
 # 状況(逆指値) のうち、逆指値が効いている状態。逆指値注文は「待機中」、逆指値付通常注文は「受付」になる
 ACTIVE_STOP_STATUSES = ("待機中", "受付")
+# 呼値 (TOPIX500 以外の表、#560 の逆指値ダイアログと同じ)。2027-03 の呼値変更で見直す
+STOP_TICKS = ((3000, 1), (5000, 5), (30000, 10), (50000, 50), (300000, 100), (500000, 500),
+              (3000000, 1000), (5000000, 5000), (30000000, 10000), (50000000, 50000), (float("inf"), 100000))
 
 STATUSES = ("missing", "inactive_only", "short", "covered", "unconfirmed")
 STATUS_LABEL = {"missing": "逆指値なし", "inactive_only": "無効・期限切れだけ", "short": "株数不足",
                 "covered": "確認済み", "unconfirmed": "未確認"}
+
+
+def ceil_to_tick(price: float) -> float:
+    """呼値に切り上げる (損切りが線より深くならない側)。#560 のダイアログの ceilToTick と同じ。"""
+    tick = next(t for upper, t in STOP_TICKS if price <= upper)
+    return math.ceil(round(price / tick, 6)) * tick
+
+
+def suggest_trigger(price: Optional[float], stop_loss_line: Optional[float], ma_value: Optional[float],
+                    ma_label: Optional[str]) -> Dict[str, Any]:
+    """入れる逆指値の発動値の案: 呼値に切り上げた損切りライン・MA の線のうち、現在値より下で一番高いもの。
+
+    下げたときに最初に当たる線で、「防」の判定と同じ考え方。どの線も現在値以上なら、もう線を割っている
+    (値は出さず、保有の点検の扱いに従う)。線が無ければ何も出さない。
+    """
+    lines = [(ceil_to_tick(v), label) for v, label in ((stop_loss_line, "損切りライン"), (ma_value, ma_label))
+             if isinstance(v, (int, float)) and v > 0]
+    if not lines or not price:
+        return {"suggested_trigger": None, "suggested_from": None, "line_broken": False}
+    below = [x for x in lines if x[0] < price]
+    if not below:
+        return {"suggested_trigger": None, "suggested_from": None, "line_broken": True}
+    value, label = max(below)
+    return {"suggested_trigger": value, "suggested_from": label, "line_broken": False}
 
 
 def account_class(account: str) -> str:
@@ -227,16 +255,16 @@ def _target(kind: str, strategy: Optional[str], rules: Dict[str, Any]) -> str:
     return "target" if rule.get("stop_loss_pct") or rule.get("ma_kind") else "excluded"
 
 
-def build_coverage(holdings: List[Dict[str, Any]], strategies: Dict[str, Optional[str]],
+def build_coverage(holdings: List[Dict[str, Any]], strategies: Dict[Tuple[str, str], Optional[str]],
                    trade_ideas: List[Dict[str, Any]], snapshot: Optional[Dict[str, Any]],
-                   lines: Dict[str, Dict[str, Any]], today: str) -> Dict[str, Any]:
+                   lines: Dict[Tuple[str, str], Dict[str, Any]], today: str) -> Dict[str, Any]:
     """玉ごとに逆指値が入っているかを判定する (DB を読まない)。
 
     Args:
         holdings: 保有 (overlay_holdings の戻り値)。{"code_s", "broker", "account", "kind", "qty", "price"}
-        strategies: {code_s: 銘柄の戦略名}
+        strategies: {(code_s, kind): その玉の戦略名} (現物・信用で戦略が違うことがある)
         snapshot: latest.json (無ければ None。楽天の玉もすべて未確認になる)
-        lines: {code_s: {"stock_name", "close", "stop_loss_line", "ma_label", "ma_value"}}
+        lines: {(code_s, kind): {"stock_name", "close", "stop_loss_line", "ma_label", "ma_value"}}
         today: "YYYY-MM-DD"
     """
     rules = {t.get("name"): t.get("exit_rule") for t in trade_ideas if t.get("name")}
@@ -258,11 +286,11 @@ def build_coverage(holdings: List[Dict[str, Any]], strategies: Dict[str, Optiona
 
     items, excluded, unknown = [], [], []
     for (code_s, broker, acc, kind), u in sorted(units.items()):
-        line = lines.get(code_s) or {}
+        line = lines.get((code_s, kind)) or {}
+        strategy = strategies.get((code_s, kind))
         base = {"code_s": code_s, "stock_name": line.get("stock_name", ""), "broker": broker,
-                "account_class": acc, "kind": kind, "qty": u["qty"],
-                "strategy": strategies.get(code_s)}
-        target = _target(kind, strategies.get(code_s), rules)
+                "account_class": acc, "kind": kind, "qty": u["qty"], "strategy": strategy}
+        target = _target(kind, strategy, rules)
         if target == "excluded":
             excluded.append(base)
             continue
@@ -292,6 +320,9 @@ def build_coverage(holdings: List[Dict[str, Any]], strategies: Dict[str, Optiona
             **base, "status": status, "price": price,
             "value": price * u["qty"] if price else None,
             "protected_qty": min(protected, u["qty"]),
+            # 入れる値 (足りない株数と発動値の案)。確認済みの玉には出さない
+            "need_qty": max(u["qty"] - protected, 0),
+            **suggest_trigger(price, line.get("stop_loss_line"), line.get("ma_value"), line.get("ma_label")),
             "triggers": triggers,
             "expiring": [o["expiry"] for o in active if o["expiry"] and o["expiry"] <= expiring_by],
             "stop_loss_line": line.get("stop_loss_line"),
@@ -365,15 +396,26 @@ def render_markdown(result: Dict[str, Any], basis: Dict[str, str]) -> str:
     out.append(f"- 逆指値なし {c['missing']} / 無効だけ {c['inactive_only']} / 株数不足 {c['short']} / "
                f"確認済み {c['covered']} / 期限{EXPIRING_DAYS}日以内 {result['expiring']}")
     out.append("")
-    out.append("| 状態 | 銘柄 | 口座 | 株数 (守られている) | 発動値 | 損切りライン | MA | 期限が近い |")
-    out.append("|---|---|---|---|---|---|---|---|")
+    out.append("入れる値は、損切りラインと MA の線を呼値に切り上げ、現在値より下で一番高いもの (下げたとき最初に当たる線)。"
+               "MA の線は動くので、週末に入れ直す")
+    out.append("")
+    out.append("| 状態 | 銘柄 (戦略) | 口座 | 株数 (守られている) | 入れる値 | 入っている発動値 | 損切りライン | MA | 期限が近い |")
+    out.append("|---|---|---|---|---|---|---|---|---|")
     order = {s: i for i, s in enumerate(STATUSES)}
     for i in sorted(result["items"], key=lambda x: (order[x["status"]], x["code_s"])):
         ma = f"{i['ma_label']} {_yen(i['ma_value'])}" if i.get("ma_value") else "-"
+        if i["status"] in ("covered", "unconfirmed") or not i["need_qty"]:
+            put = ""
+        elif i["line_broken"]:
+            put = "線を割っている (点検の扱いに従う)"
+        elif i["suggested_trigger"]:
+            put = f"{i['need_qty']}株 @{_yen(i['suggested_trigger'])} ({i['suggested_from']})"
+        else:
+            put = "-"
         out.append(
-            f"| {STATUS_LABEL[i['status']]} | {i['code_s']} {i['stock_name']} | "
+            f"| {STATUS_LABEL[i['status']]} | {i['code_s']} {i['stock_name']} ({i['strategy'] or '-'}) | "
             f"{i['broker']}{i['kind']}{'(NISA)' if i['account_class'] == 'NISA' else ''} | "
-            f"{i['qty']} ({i['protected_qty']}) | {' / '.join(_yen(t) for t in i['triggers']) or '-'} | "
+            f"{i['qty']} ({i['protected_qty']}) | {put} | {' / '.join(_yen(t) for t in i['triggers']) or '-'} | "
             f"{_yen(i['stop_loss_line'])} | {ma} | {', '.join(i['expiring']) or ''} |")
     if result["strategy_unknown"]:
         out += ["", "戦略が無い現物 (対象か決められない): "
@@ -397,8 +439,13 @@ def render_markdown(result: Dict[str, Any], basis: Dict[str, str]) -> str:
 # 5. 実行
 # ===========================================
 
-def load_lines(codes: Iterable[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Optional[str]]]:
-    """銘柄ごとの損切りライン・MA の線 (保有銘柄タブ・#560 と同じ値) と、銘柄の戦略を読む (読み取りのみ)。"""
+def load_lines(codes: Iterable[str]) -> Tuple[Dict[Tuple[str, str], Dict[str, Any]],
+                                             Dict[Tuple[str, str], Optional[str]]]:
+    """玉 (銘柄 × 現物/信用) ごとの戦略と、損切りライン・MA の線を読む (読み取りのみ)。
+
+    戦略はその玉のエピソードの戦略 (短期で建てた信用と中長期の現物を分けるため)。エピソードが無い・
+    戦略が割れているときは銘柄の戦略。損切りラインは保有銘柄タブ・#560 と同じ計算を玉のエピソードだけで行う。
+    """
     import portfolio_shelve as ps
     from exit_line import exit_line_values
     from webapp import helpers
@@ -410,20 +457,27 @@ def load_lines(codes: Iterable[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[st
     rules = {t.get("name"): t.get("exit_rule") for t in ps.list_trade_ideas() if t.get("name")}
     stocks = helpers._bulk_get_stock_data(codes)
     positions = helpers._build_exit_position_map(build_exit_episodes(codes))
-    lines = {}
+    lines, kind_strategies = {}, {}
     for c in codes:
         stock = stocks.get(c) if isinstance(stocks.get(c), dict) else {}
-        rule = rules.get(strategies.get(c) or "")
-        pos = positions.get(c)
-        stop_line = (helpers._weighted_stop_loss_line(rule, pos["episodes"])
-                     if isinstance(rule, dict) and rule.get("stop_loss_pct") and pos else None)
-        values = exit_line_values(rule, stock, {"stop_loss_line": stop_line}) if isinstance(rule, dict) else {}
         latest = (stock.get("price_log") or [None])[0]
-        lines[c] = {"stock_name": stock.get("stock_name", ""),
-                    "close": latest[1] if isinstance(latest, (tuple, list)) and len(latest) >= 2 else None,
-                    "stop_loss_line": stop_line,
-                    "ma_label": values.get("ma_label"), "ma_value": values.get("ma_value")}
-    return lines, strategies
+        eps = (positions.get(c) or {}).get("episodes") or []
+        for kind in ("現物", "信用"):
+            kind_eps = [ep for ep in eps if ep.get("kind") == kind]
+            ideas = {(ps.get_episode_strategy(ps.fill_episode_key(c, kind, ep["first_seq"])) or {}).get("trade_idea")
+                     for ep in kind_eps}
+            strategy = ideas.pop() if len(ideas) == 1 and None not in ideas else strategies.get(c)
+            rule = rules.get(strategy or "")
+            stop_line = (helpers._weighted_stop_loss_line(rule, kind_eps)
+                         if isinstance(rule, dict) and rule.get("stop_loss_pct") and kind_eps else None)
+            values = exit_line_values(rule, stock, {"stop_loss_line": stop_line}) if isinstance(rule, dict) else {}
+            kind_strategies[(c, kind)] = strategy
+            lines[(c, kind)] = {
+                "stock_name": stock.get("stock_name", ""),
+                "close": latest[1] if isinstance(latest, (tuple, list)) and len(latest) >= 2 else None,
+                "stop_loss_line": stop_line,
+                "ma_label": values.get("ma_label"), "ma_value": values.get("ma_value")}
+    return lines, kind_strategies
 
 
 def run_check(do_import: bool) -> Tuple[Dict[str, Any], Dict[str, str]]:

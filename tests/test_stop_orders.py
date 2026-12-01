@@ -84,7 +84,7 @@ def test_玉ごとの判定とカバー率():
         {"code_s": "1008", "broker": "楽天", "account": "特定口座", "kind": "現物", "qty": 100, "price": 1000.0},
         {"code_s": "1009", "broker": "楽天", "account": "特定", "kind": "信用売建", "qty": 100, "price": 1000.0},
     ]
-    strategies = {"1006": "中期", "1007": "夢枠"}
+    strategies = {("1006", "現物"): "中期", ("1007", "現物"): "夢枠"}
     snapshot = {"fetched_at": "2026-11-30T17:00:00", "orders": [
         _order("1001", 100, expiry="2026-12-05"),
         _order("1002", 100),
@@ -95,7 +95,12 @@ def test_玉ごとの判定とカバー率():
         _order("1005", 100),  # 楽天の注文では SBI の建玉を守れない
     ]}
     r = stop_orders.build_coverage(holdings, strategies, TRADE_IDEAS, snapshot,
-                                   {"1001": {"stop_loss_line": 950.0}}, "2026-12-01")
+                                   {("1001", "信用"): {"stop_loss_line": 950.0},
+                                    # 入れる値: 現在値 1000 より下で一番高い線 (MA 980.3 → 呼値で 981)
+                                    ("1004", "信用"): {"stop_loss_line": 900.0, "ma_value": 980.3, "ma_label": "週足40MA"},
+                                    # どの線も現在値以上 → もう線を割っている
+                                    ("1010", "信用"): {"stop_loss_line": 1050.0}},
+                                   "2026-12-01")
     status = {(i["code_s"], i["broker"]): i["status"] for i in r["items"]}
     assert status == {("1001", "楽天"): "covered", ("1002", "楽天"): "short",
                       ("1003", "楽天"): "inactive_only", ("1004", "楽天"): "inactive_only",
@@ -106,6 +111,10 @@ def test_玉ごとの判定とカバー率():
     assert r["coverage_pct"] == pytest.approx(20 / 80 * 100)
     assert r["unconfirmed_pct"] == pytest.approx(10 / 80 * 100)
     assert r["expiring"] == 1
+    by_code = {i["code_s"]: i for i in r["items"]}
+    assert (by_code["1004"]["suggested_trigger"], by_code["1004"]["suggested_from"]) == (981, "週足40MA")
+    assert by_code["1010"]["line_broken"] and by_code["1010"]["suggested_trigger"] is None
+    assert by_code["1002"]["need_qty"] == 100
     assert r["items"][0]["trigger_vs_line_pct"] == pytest.approx((900 / 950 - 1) * 100)
     assert sorted((o["code_s"], o["account_class"]) for o in r["orphans"]) == [("1005", "課税"), ("1006", "課税")]
 
