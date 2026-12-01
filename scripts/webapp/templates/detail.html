@@ -1240,7 +1240,7 @@
     {% else %}
     <p style="font-size:0.85em;color:#888;">取得済みの決算資料はありません。「株探から更新」で収集できます。</p>
     {% endif %}
-    <details id="ir-hp-section" style="margin-top:0.8em;"{% if ir_setsumei_hp_only is not none %} open{% endif %}>
+    <details id="ir-hp-section" data-no-remember style="margin-top:0.8em;"{% if ir_setsumei_hp_only is not none %} open{% endif %}>
       <summary>会社HPから探す (中計・有報・株探に無い説明資料)</summary>
       {% if ir_setsumei_hp_only is not none %}
       <div style="font-size:0.85em;margin:0.3em 0;padding:0.4em;border:1px solid #e0b060;border-radius:4px;background:#fff8ec;">

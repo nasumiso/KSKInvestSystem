@@ -61,7 +61,7 @@
   #theme-breakout-section td:nth-child(2) { white-space: nowrap; }
 </style>
 <div id="theme-breakout-section" style="margin: 1em 0;">
-  <details id="theme-breakout" open>
+  <details id="theme-breakout" open data-no-remember>
     <summary style="cursor:pointer;font-weight:bold;color:#2c3e50;">
       🔥 テーマ別のブレイク
       <span title="日次レポートの本日リスト (新高値・出来高急増・PTS) を株探テーマ (主要3つ) で数え、平常より急に増えたテーマを出す。&#10;・該当: 5銘柄以上 かつ 前20営業日の平均の2.5倍以上&#10;・構成銘柄が6割以上重なるテーマは1行にまとめる (下に別名を表示)&#10;・最大8行。管理対象は 保有→準保有→監視 の順&#10;・未フォローは初出の新高値を業績スコア順に1テーマ2銘柄まで +監視 付きで先に出し、残りは灰色で3銘柄まで並べ、それ以上は「他 X 銘柄」で開く&#10;・銘柄名から銘柄ページへ移れる"
@@ -305,7 +305,7 @@
 {# issue #165: テーマニュース調査の直下に株カレンダー (events.json から描画)。
    id 付きなので app.js:478 の自動 hook で開閉状態が localStorage 永続化される。 #}
 <div id="theme-news-calendar-section" style="margin: 1em 0;">
-  <details id="theme-news-calendar" open>
+  <details id="theme-news-calendar" open data-no-remember>
     <summary style="cursor:pointer;font-weight:bold;color:#2c3e50;">
       📅 株カレンダー
       {%- if calendar.available %}

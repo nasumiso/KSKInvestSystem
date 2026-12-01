@@ -41,9 +41,9 @@
 {% set r = v.rating %}
 {% set sys = r.system %}
 {# 開閉は銘柄に依存せず記憶する (issue #624。閉じておくと詳細を開いてすぐ下の週足が見える)。
-   app.js の details[id] の記憶は「開」しか戻さないので、閉も戻す data-remember-open を使う。id は外側に付ける #}
+   app.js の details[id] の記憶を使う。目次の飛び先 (#rating-section) は外側の div #}
 <div class="rating-section" id="rating-section">
-<details open data-remember-open="rating-section">
+<details open id="rating-details">
   <summary>
     <strong>評価台帳 (AI の評価)</strong>
     <span class="rating-meta">{{ r.status }} ・ Confidence {{ r.confidence }} ・ 更新 {{ r.updated_at[5:]|replace('-', '/') }} ・ 採点ルール Ver{{ v.rubric_version }}</span>

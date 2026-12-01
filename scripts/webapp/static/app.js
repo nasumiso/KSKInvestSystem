@@ -681,32 +681,25 @@ window.addEventListener('beforeunload', function(e) {
   e.returnValue = '';
 });
 
-/* id 付き details 要素の開閉状態を localStorage に記憶し、ページ再訪時に復元する。
-   現状は disclosure ページの「さらに前の決算」(#kessan-older-past) を主対象とする。 */
-document.addEventListener('DOMContentLoaded', function() {
-  document.querySelectorAll('details[id]').forEach(function(d) {
-    var key = 'details-open:' + d.id;
-    if (localStorage.getItem(key) === '1') d.open = true;
-    d.addEventListener('toggle', function() {
-      localStorage.setItem(key, d.open ? '1' : '0');
+/* id 付き details 要素の開閉状態を localStorage に記憶し、ページ再訪時に開・閉の両方を戻す (issue #624 で閉も戻すよう統合)。
+   id が同じなら銘柄をまたいで同じ状態になる (銘柄詳細の評価台帳など)。
+   data-no-remember を付けた details は記憶しない (毎日中身が変わり閉じたままだと見落とす節、サーバーが開閉を決める節)。
+   app.js は body の末尾で読むので、DOMContentLoaded を待たずにすぐ戻す (開いた直後に節が閉じてページがずれるのを防ぐ)。 */
+(function() {
+  function restore() {
+    document.querySelectorAll('details[id]:not([data-no-remember])').forEach(function(d) {
+      var key = 'details-open:' + d.id;
+      var saved = localStorage.getItem(key);
+      if (saved === '1') d.open = true;
+      if (saved === '0') d.open = false;
+      d.addEventListener('toggle', function() {
+        localStorage.setItem(key, d.open ? '1' : '0');
+      });
     });
-  });
-});
-
-
-/* data-remember-open の details は、開・閉の両方を localStorage に記憶して戻す (issue #624)。
-   値が同じなら銘柄をまたいで同じ状態になる (銘柄詳細の評価台帳)。上の details[id] は「開」だけを戻す。 */
-document.addEventListener('DOMContentLoaded', function() {
-  document.querySelectorAll('details[data-remember-open]').forEach(function(d) {
-    var key = 'details-state:' + d.dataset.rememberOpen;
-    var saved = localStorage.getItem(key);
-    if (saved === '1') d.open = true;
-    if (saved === '0') d.open = false;
-    d.addEventListener('toggle', function() {
-      localStorage.setItem(key, d.open ? '1' : '0');
-    });
-  });
-});
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restore);
+  else restore();
+})();
 
 
 /* U10: 見た目を増やさず、既存のクリック編集をキーボードでも開く。 */
