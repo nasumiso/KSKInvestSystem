@@ -26,9 +26,9 @@ disable-model-invocation: true
 2. **作業が終わるまで楽天のタブを閉じない**。楽天はセッションを URL (BV_SessionID) で持つので、閉じると切れてログインし直しになる。WebApp など他のページは別タブで開く
 3. ホームの「保有商品一覧」→「すべて」タブの「CSVで保存」→ `assetbalance(all)_YYYYMMDD_HHMMSS.csv`
 4. 上のメニューの「信用建玉一覧」→「CSV保存」→ `marginbalance(JP)_YYYYMMDD_HHMMSS.csv`
-5. 取引履歴 (国内株式) を開き、期間を「1ヶ月」(select の値 `1M`) にして「CSV形式で保存」→ `tradehistory(JP)_YYYYMMDD.csv`。重複は取り込み側で落ちるので、期間が前回と重なってよい
+5. 取引履歴 (国内株式) を開き、期間を「1ヶ月」(select の値 `1M`) にして「CSV形式で保存」→ `tradehistory(JP)_YYYYMMDD.csv`。重複は取り込み側で落ちるので、期間が前回と重なってよい。口座管理のサブメニュー「取引履歴」から入れる。「CSV形式で保存」は `find` で見つからないことがあるので、スクリーンショットで位置を見てクリックする
 
-6. 上のメニューの「注文照会・訂正・取消」(国内株式) を開き、注文種類「すべて」(現物・信用とも) のまま「CSVで保存」→ `stockorder(JP)_YYYYMMDD.csv`。表示期間は「当日」でよい (繰越中の逆指値も出る)。逆指値の突き合わせ (§3.5) に使う
+6. 注文照会: 上のメニューの「国内株式」→「現物‐注文照会」(注文照会・訂正・取消の画面)。**注文種類の初期値は「現物のみ」**なので、`select[name=orderClass]` を `A` (すべて) にして「表示する」を押し、件数 (「N件中」) が増えたのを見てから「CSVで保存」→ `stockorder(JP)_YYYYMMDD.csv`。表示期間は「当日」でよい (繰越中の逆指値も出る)。同じ日の2回目は `stockorder(JP)_YYYYMMDD (1).csv` の名前で落ちる (取り込みは新しい方を選ぶ)。訂正・取消は押さない。逆指値の突き合わせ (§3.5) に使う
 
 各ダウンロードのあと `ls -lt ~/Downloads | head` で落ちたことを確かめる。
 
@@ -60,6 +60,8 @@ SBI の CSV は名前で中身が分からないので、`iconv -f SHIFT_JIS -t 
 ```bash
 deploy/macmini.sh run python stop_orders.py check --import
 ```
+
+`--import` は注文照会の CSV を、その時点の `stop_orders.py` で読んで `latest.json` に保存する。読み方を直したら `--import` で取り込み直す (`--import` なしは前回読んだ結果を使う)。そのため Downloads の注文照会 CSV は、報告を確かめるまで片付けない。
 
 楽天の玉は、確認済み・逆指値なし・無効だけ・株数不足のどれかになる。逆指値注文 (状況(逆指値)「待機中」) と逆指値付通常注文 (「受付」) の両方を有効と数える。SBI の玉は注文を取らないので「未確認」になる。現物は、損切り幅か MA の線がある戦略の玉だけが対象。
 
