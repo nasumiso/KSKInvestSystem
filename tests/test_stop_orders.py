@@ -99,7 +99,9 @@ def test_玉ごとの判定とカバー率():
                                     # 入れる値: 現在値 1000 より下で一番高い線 (MA 980.3 → 呼値で 981)
                                     ("1004", "信用"): {"stop_loss_line": 900.0, "ma_value": 980.3, "ma_label": "週足40MA"},
                                     # どの線も現在値以上 → もう線を割っている
-                                    ("1010", "信用"): {"stop_loss_line": 1050.0}},
+                                    ("1010", "信用"): {"stop_loss_line": 1050.0},
+                                    # 保有 CSV の現在値 (1000) が古く、銘柄 DB の終値 (900) は線 (950) を割っている
+                                    ("1003", "信用"): {"stop_loss_line": 950.0, "close": 900.0}},
                                    "2026-12-01")
     status = {(i["code_s"], i["broker"]): i["status"] for i in r["items"]}
     assert status == {("1001", "楽天"): "covered", ("1002", "楽天"): "short",
@@ -114,6 +116,7 @@ def test_玉ごとの判定とカバー率():
     by_code = {i["code_s"]: i for i in r["items"]}
     assert (by_code["1004"]["suggested_trigger"], by_code["1004"]["suggested_from"]) == (981, "週足40MA")
     assert by_code["1010"]["line_broken"] and by_code["1010"]["suggested_trigger"] is None
+    assert by_code["1003"]["line_broken"]
     assert by_code["1002"]["need_qty"] == 100
     assert r["items"][0]["trigger_vs_line_pct"] == pytest.approx((900 / 950 - 1) * 100)
     assert sorted((o["code_s"], o["account_class"]) for o in r["orphans"]) == [("1005", "課税"), ("1006", "課税")]

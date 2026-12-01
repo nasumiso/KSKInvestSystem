@@ -322,7 +322,10 @@ def build_coverage(holdings: List[Dict[str, Any]], strategies: Dict[Tuple[str, s
             "protected_qty": min(protected, u["qty"]),
             # 入れる値 (足りない株数と発動値の案)。確認済みの玉には出さない
             "need_qty": max(u["qty"] - protected, 0),
-            **suggest_trigger(price, line.get("stop_loss_line"), line.get("ma_value"), line.get("ma_label")),
+            # 保有 CSV の現在値は取り直していないと古いことがある。銘柄 DB の終値と低い方で線と比べ、
+            # どちらかで割っていれば割っている扱いにする (現在値より上の発動値を案内しない)
+            **suggest_trigger(min((p for p in (u["price"], line.get("close")) if p), default=None),
+                              line.get("stop_loss_line"), line.get("ma_value"), line.get("ma_label")),
             "triggers": triggers,
             "expiring": [o["expiry"] for o in active if o["expiry"] and o["expiry"] <= expiring_by],
             "stop_loss_line": line.get("stop_loss_line"),
