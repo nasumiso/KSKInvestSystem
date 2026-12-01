@@ -39,6 +39,8 @@ _DETAILS_CLASS_PATTERN = re.compile(r"^sources$")
 # theme-news 脚注リンク用の class と Sources <li> の id を専用パターンで許可。
 _A_CLASS_PATTERN = re.compile(r"^thn-footnote$")
 _LI_ID_PATTERN = re.compile(r"^thn-src-\d{1,2}$")
+# 実体参照 (&name; / &#123; / &#x1F;) 以外の & に一致する
+_BARE_AMP_PATTERN = re.compile(r"&(?!(?:[a-zA-Z][a-zA-Z0-9]*|#\d+|#[xX][0-9a-fA-F]+);)")
 
 ALLOWED_ATTRS = {
     "a": {
@@ -134,7 +136,10 @@ def sanitize_html(html_str):
     if not html_str:
         return html_str or ""
     parser = _SanitizingParser()
-    parser.feed(html_str)
+    # 正しい実体参照になっていない裸の & を先に &amp; にする。
+    # HTMLParser はセミコロンの無い "&A" も entityref として渡すため、
+    # そのままだと "M&A" が "M&A;" に化け、末尾の "R&D" は "R" で切れる
+    parser.feed(_BARE_AMP_PATTERN.sub("&amp;", html_str))
     return parser.get_result()
 
 
