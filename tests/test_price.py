@@ -693,6 +693,23 @@ class TestCalcDailyIndicators:
         assert result["pending"] is True
         assert result["confirmed"] is False
 
+    def test_ma_violation_records_a_day_date(self):
+        """dates を渡したとき、A日の日付 (YYYY-MM-DD) を記録し、ずっとMA下なら None になる。"""
+        from exit_line import calc_ma_violation
+
+        dates = ["2026-12-01", "2026-11-30", "2026-11-27", "2026-11-26"]
+        res = calc_ma_violation(
+            [80.0, 90.0, 90.0, 100.0], [50.0, 100.0, 100.0, 100.0],
+            lambda i: 100.0, dates=dates,
+        )
+        assert res["confirmed"] is True
+        assert res["a_day_date"] == "2026-11-27"
+
+        always_below = calc_ma_violation(
+            [90.0, 90.0], [80.0, 100.0], lambda i: 100.0, dates=dates[:2],
+        )
+        assert always_below["a_day_date"] is None
+
     def test_weekly_ma_violation_is_reset_when_weekly_fetch_fails(self, monkeypatch):
         """週足の取得失敗時は古い違反状態を残さず中立値で更新する。"""
         daily = [("2026/02/09", "0", "0", "90", "100", "0", "0", "0")]

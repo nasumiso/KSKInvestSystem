@@ -2469,6 +2469,7 @@ def _build_exit_position_map(episodes: List[Dict[str, Any]]) -> Dict[str, Dict[s
         # (_weighted_stop_loss_line) で、証券会社の建玉と一致する基準で出す。
         cycle_id = hold_started_at or min(str(ep.get("open_date") or "") for ep in code_episodes)
         result[code_s] = {"held_qty": held_qty, "avg_cost": avg_cost, "cycle_id": cycle_id,
+                          "hold_started_at": cycle_id or None,
                           "episodes": code_episodes, "stop_loss_line": None}
     return result
 

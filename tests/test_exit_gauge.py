@@ -76,3 +76,31 @@ def test_values_available_without_changing_signal(kind, window, state, violation
 @pytest.mark.parametrize("close", [None, 0, -1, True, float("nan"), float("inf")])
 def test_missing_close_hides_gauge(close):
     assert helpers.exit_line_gauge_svg({"close": close, "stop_loss_line": 100})["svg"] == ""
+
+
+@pytest.mark.parametrize("a_day_date,close,violation_flags,expected_level,expected_reasons", [
+    # 保有開始日より前にMA割れ → MA割れ・予兆は無視、損切り未達なら None
+    ("2026-11-20", 95, {"confirmed": True}, None, []),
+    ("2026-11-20", 95, {"pending": True}, None, []),
+    # 保有開始日より前にMA割れでも、損切りライン割れは「防」が鳴る
+    ("2026-11-20", 85, {"confirmed": True}, "防", ["損切りライン割れ"]),
+    # データ期間中ずっとMA下 (a_day_date=None) → MA割れは無視
+    (None, 95, {"pending": True}, None, []),
+    # 保有開始日以降のMA割れ → 通常通り「防」/「防予」が鳴る
+    ("2026-11-30", 95, {"confirmed": True}, "防", ["日足50MA割れ確定"]),
+    ("2026-12-05", 95, {"pending": True}, "防予", ["日足50MA割れ予兆"]),
+    # 旧データ (a_day_date キーなし) → 後方互換で通常判定
+    ("__omit__", 95, {"confirmed": True}, "防", ["日足50MA割れ確定"]),
+])
+def test_ma_violation_ignored_when_entered_below_ma(
+    a_day_date, close, violation_flags, expected_level, expected_reasons,
+):
+    rule = {"ma_kind": "day", "ma_window": 50, "stop_loss_pct": 10}
+    violation = {"ma_value": 100, **violation_flags}
+    if a_day_date != "__omit__":
+        violation["a_day_date"] = a_day_date
+    stock = {"price_log": [("2026-12-01", close)], "ma50_violation": violation}
+    position = {"stop_loss_line": 90, "hold_started_at": "2026-11-30"}
+    signal = evaluate_exit_signal(rule, stock, position, {})
+    assert (signal["level"] if signal else None) == expected_level
+    assert (signal["reasons"] if signal else []) == expected_reasons

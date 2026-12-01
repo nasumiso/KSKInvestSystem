@@ -17,11 +17,13 @@ def calc_ma_violation(
     closes: List[float],
     lows: List[Optional[float]],
     ma_at: Callable[[int], Optional[float]],
+    dates: Optional[List[Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """MA 割れと A日安値割れの確認状態を返す。
 
     終値列・安値列はいずれも新しい日が先頭。終値が MA を割った最初の日を
     A日とし、その後の安値が A日安値を下回ったときだけ confirmed とする。
+    dates (YYYY-MM-DD、新しい日が先頭) を渡すと、A日の日付を a_day_date に格納する。
     """
     result: Dict[str, Any] = {
         "breached": False,
@@ -30,6 +32,8 @@ def calc_ma_violation(
         "ma_value": None,
         "a_day_low": None,
     }
+    if dates is not None:
+        result["a_day_date"] = None
     if not closes or not lows:
         return result
     ma0 = ma_at(0)
@@ -56,6 +60,8 @@ def calc_ma_violation(
     if a_day_idx is None or a_day_idx >= len(lows):
         result["pending"] = True
         return result
+    if dates is not None and a_day_idx < len(dates):
+        result["a_day_date"] = dates[a_day_idx]
     a_day_low = lows[a_day_idx]
     if a_day_low is None:
         result["pending"] = True
@@ -145,6 +151,26 @@ def exit_line_values(exit_rule, stock, position):
     }
 
 
+def _is_ma_violation_for_position(
+    violation: Any,
+    position: Optional[Dict[str, Any]],
+) -> bool:
+    """保有開始後に起きた MA 割れか判定する。
+
+    買った時点で既に MA の下にいた玉 (A日が保有開始日より前、またはデータ期間中ずっと MA 下) は
+    MA 割れ・予兆を出さず、損切りラインのみで判定する (防衛ライン検証の前提と統一)。
+    """
+    if not isinstance(violation, dict):
+        return False
+    hold_started_at = (position or {}).get("hold_started_at")
+    if not hold_started_at or "a_day_date" not in violation:
+        return True
+    a_day_date = violation.get("a_day_date")
+    if not a_day_date:
+        return False
+    return str(a_day_date) >= str(hold_started_at)
+
+
 def evaluate_exit_signal(
     exit_rule: Optional[Dict[str, Any]],
     stock: Dict[str, Any],
@@ -168,12 +194,13 @@ def evaluate_exit_signal(
     if isinstance(stop_line, (int, float)) and close < stop_line:
         reasons.append("損切りライン割れ")
     ma_label, violation = _exit_ma(exit_rule, stock)
-    if isinstance(violation, dict) and violation.get("confirmed"):
+    ma_active = _is_ma_violation_for_position(violation, position)
+    if ma_active and violation.get("confirmed"):
         reasons.append(f"{ma_label}割れ確定")
     if reasons:
         return {"level": "防", "date": str(signal_date), "close": close, "reasons": reasons,
                 "stop_loss_line": stop_line, "ma_value": violation.get("ma_value") if isinstance(violation, dict) else None}
-    if isinstance(violation, dict) and violation.get("pending"):
+    if ma_active and violation.get("pending"):
         return {"level": "防予", "date": str(signal_date), "close": close,
                 "reasons": [f"{ma_label}割れ予兆"], "stop_loss_line": stop_line,
                 "ma_value": violation.get("ma_value")}

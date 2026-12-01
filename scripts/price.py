@@ -507,12 +507,17 @@ def calc_daily_ma_violation(daily_price_list, window=50):
     except (ValueError, IndexError, TypeError):
         closes = []
     lows = []
+    dates = []
     for row in daily_price_list:
         try:
             lows.append(float(str(row[3]).replace(",", "")))
         except (ValueError, IndexError, TypeError):
             lows.append(None)
-    return calc_ma_violation(closes, lows, lambda i: calc_sma_at(closes, window, i))
+        dt = parse_date_str(row[0]) if row else None
+        dates.append(dt.isoformat() if dt is not None else None)
+    return calc_ma_violation(
+        closes, lows, lambda i: calc_sma_at(closes, window, i), dates=dates
+    )
 
 
 def calc_weekly_ma_violation(daily_price_list, weekly_price_list, window):
@@ -559,7 +564,9 @@ def calc_weekly_ma_violation(daily_price_list, weekly_price_list, window):
             return None
         return sum(prior_closes[:window]) / window
 
-    return calc_ma_violation(closes, lows, ma_at)
+    return calc_ma_violation(
+        closes, lows, ma_at, dates=[dt.isoformat() for dt in daily_dates]
+    )
 
 
 def add_weekly_ma_violations(parsed_data, daily_price_list, weekly_price_list):
