@@ -55,6 +55,34 @@ class TestTradeHistoryPage:
         """/trade-history が 200 を返す。"""
         assert client.get("/trade-history").status_code == 200
 
+    def test_transfer_only_episodes_omit_chart_until_market_sale(self, client):
+        """信用新規→現引と振替直後の現物には出さず、実売却した現物には出す。"""
+        from webapp.trade_episodes import build_fill_episodes
+
+        for day, side, kind, key in [
+            ("2026-11-30", "buy", "信用新規", "open"),
+            ("2026-12-01", "buy", "現引", "transfer"),
+        ]:
+            ps.append_fill(ps.create_fill("7047", trade_date=day, side=side, qty=400,
+                                          price=1168.0, amount=467200, trade_kind=kind,
+                                          broker="楽天", dedup_key=key))
+        episodes = {ep["kind"]: ep["episode_key"] for ep in build_fill_episodes()}
+        assert set(episodes) == {"信用", "現物"}
+        page = client.get("/trade-history").get_data(as_text=True)
+        assert "現引→現物" in page
+        assert 'class="ep-chart-box"' not in page
+        for key in episodes.values():
+            assert client.get("/trade-history/chart", query_string={"episode_key": key}).status_code == 204
+
+        ps.append_fill(ps.create_fill("7047", trade_date="2026-12-02", side="sell", qty=400,
+                                      price=1200.0, amount=480000, trade_kind="現物",
+                                      broker="楽天", dedup_key="sell"))
+        page = client.get("/trade-history").get_data(as_text=True)
+        assert f'class="ep-chart-box" data-episode-key="{episodes["信用"]}"' not in page
+        assert f'class="ep-chart-box" data-episode-key="{episodes["現物"]}"' in page
+        assert client.get("/trade-history/chart",
+                          query_string={"episode_key": episodes["現物"]}).status_code == 200
+
     def test_column_headers_shown(self, client):
         """アクションログタブの種類・日付・株数・株価・理由ヘッダが表示される。
 

@@ -39,6 +39,17 @@
 }
 .rating-badge-select.hidden { display: none; }
 
+.th-sort-button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.th-sort-button span { color: #777; }
+
 /* 売買履歴の成績年セレクタ。Pico の select{width:100%} / margin-bottom による
    全幅化・行送りを打ち消し、ラベルと同じ行に inline で収める。 */
 /* 売買履歴の文字色 (issue #439 U3)。白背景で読める濃さにする。
@@ -788,6 +799,7 @@ tr:hover > td > .lot-strategy > .lot-strategy-edit { visibility: visible; }
    grid で列幅を明示する (1列目=残り全部、2列目=チャート固定幅)。 */
 .ep-detail-cols { display: grid; grid-template-columns: minmax(0, 1fr) 440px;
                   gap: 1.5em; align-items: start; }
+.ep-detail-cols-single { grid-template-columns: minmax(0, 1fr); }
 .ep-detail-left { min-width: 0; }
 .ep-chart-box { min-width: 0; }
 /* 明細とチャートを並べる幅が無い画面では 1列に落として縦積みへ戻す。 */

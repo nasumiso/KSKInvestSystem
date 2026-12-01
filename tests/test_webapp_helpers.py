@@ -4699,6 +4699,27 @@ class TestEpisodeChart:
         assert "高値 1,300 / 安値 800 / 終値 1,000" in svg
         assert ">1,3" in svg  # 縦軸の上端ラベルが高値 (+余白) まで届く
 
+    def test_chart_draws_latest_sale_on_week_aggregated_from_daily_cache(self, monkeypatch):
+        from webapp import weekly_chart
+
+        bars = {date(2026, 11, 16): (2400, 10000, 2450, 2300),
+                date(2026, 11, 23): (2500, 10000, 2550, 2400)}
+        monkeypatch.setattr(helpers, "load_weekly_closes", lambda code_s: bars)
+        monkeypatch.setattr(weekly_chart, "read_daily_bars", lambda code_s: {
+            date(2026, 12, 1): {"o": 2510, "h": 2600, "l": 2480, "c": 2570, "v": 3000},
+            date(2026, 11, 30): {"o": 2490, "h": 2530, "l": 2460, "c": 2510, "v": 2000},
+        })
+        ep = self._ep(open_date="2026-11-24", close_date="2026-12-01", fills=[
+            {"trade_date": "2026-11-24", "side": "buy", "qty": 100, "price": 2500},
+            {"trade_date": "2026-12-01", "side": "sell", "qty": 100, "price": 2571},
+        ])
+        svg = helpers.build_episode_chart(ep)
+        assert "2026-12-01 決済 100株 @2,571円" in svg
+        assert "高値 2,600 / 安値 2,460 / 終値 2,570" in svg
+        assert "出来高 5,000株" in svg
+        assert "12/1 までの日足を集計" in svg
+        assert "直近の約定" not in svg
+
     def test_chart_hollows_held_lot_marker(self, monkeypatch):
         """保有中の玉の建てマーカーだけ中抜きにし、明細行と同じ data-lot を持たせる。"""
         closes = {date(2026, 3, 2) + _dt.timedelta(weeks=i): (1000.0, 10000.0, 1300.0, 800.0)
@@ -4900,8 +4921,11 @@ def _weekly_chart_fixture(monkeypatch, splits):
             for i, d in enumerate(mondays)]
     monkeypatch.setattr(weekly_chart, "_read_weekly_bars", lambda c: bars)
     # 9/25 の日足は配当調整で kabutan (101) より低い。評価損益率は kabutan を使う
-    monkeypatch.setattr(weekly_chart, "_read_daily_closes",
-                        lambda c: {"2026-09-25": 99.0, "2026-12-01": 120.0})
+    monkeypatch.setattr(weekly_chart, "read_daily_bars", lambda c: {
+        date(2026, 9, 25): {"o": 99.0, "h": 99.0, "l": 99.0, "c": 99.0, "v": 1000.0},
+        date(2026, 11, 30): {"o": 112.0, "h": 118.0, "l": 111.0, "c": 115.0, "v": 1500.0},
+        date(2026, 12, 1): {"o": 115.0, "h": 122.0, "l": 114.0, "c": 120.0, "v": 2000.0},
+    })
     monkeypatch.setattr(price, "load_weekly_splits", lambda c: splits)
     monkeypatch.setattr(helpers, "_episode_kessan_events", lambda *a: [])
     daily_cols = ["date", "close", "change_pct", "sell_shares", "sell_amount",
@@ -4939,7 +4963,12 @@ def test_weekly_chart_data(monkeypatch):
     assert by["2026-11-23"]["eval_rate"] == pytest.approx(420 * 111 / 42000 - 1)      # 金曜に週足の終値
     assert by["2026-11-23"]["ma10"] == pytest.approx(sum(100 + i for i in range(2, 12)) / 10)
     assert by["2026-11-16"]["ma30"] is None
-    assert data["latest"] == {"date": "2026-12-01", "close": 120.0, "credit_date": "2026-12-01",
+    current = by["2026-11-30"]
+    assert current["through"] == "2026-12-01"
+    assert [current[k] for k in ("o", "h", "l", "c", "v")] == [112.0, 122.0, 111.0, 120.0, 3500.0]
+    assert current["ma10"] == pytest.approx((sum(range(103, 112)) + 120) / 10)
+    assert current["rs"] is None and not current["rs_high"]
+    assert data["latest"] == {"credit_date": "2026-12-01",
                               "buy": 430, "sell": 10, "ratio": 43.0,
                               "eval_rate": pytest.approx(430 * 120 / 43000 - 1)}
     assert data["splits_known"] is True
@@ -4954,13 +4983,19 @@ def test_weekly_chart_html(monkeypatch):
     import json
     import re
     weekly_chart = _weekly_chart_fixture(monkeypatch, [("2026-09-28", 3.0)])
-    out = weekly_chart.render_weekly_chart_html(weekly_chart.build_weekly_chart_data("9999"))
+    data = weekly_chart.build_weekly_chart_data("9999")
+    data["recovery"] = {"date": "2026-11-30", "ma_value": 3292.425, "close": 3320, "ma_label": "週足40MA"}
+    data["stage_llm"] = {"week": "2026-11-23", "stage": "2S"}
+    out = weekly_chart.render_weekly_chart_html(data)
+    assert 'class="wk-recovery-line"' in out
+    assert "11/30 MA回復の基準 3,292円（週足40MA）（当日終値 3,320円）" in out
+    assert "LLM 2S（11/27終了週の判定）" in out
     svg = out[out.index("<svg"):out.index("</svg>")]
-    assert svg.count('stroke-width="0.8"/>') == 12            # ローソク足のひげ12本
+    assert svg.count('stroke-width="0.8"/>') == 13            # 日足から補った分を含むローソク足のひげ
     assert svg.count('stroke="#e90"') == 1                    # 10週線 (30・40週は本数不足で描かない)
     assert 'stroke-dasharray="4,3"' in svg                    # 平均建値の破線
     payload = json.loads(re.search(r'class="wk-data">(.*)</script>', out).group(1))
-    assert len(payload["weeks"]) == 12 and payload["splits_known"] is True
+    assert len(payload["weeks"]) == 13 and payload["splits_known"] is True
     assert "週足のデータがありません" in weekly_chart.render_weekly_chart_html(None)
 
 
@@ -4984,7 +5019,7 @@ def test_weekly_chart_rs_line(monkeypatch, with_topix, credit_weeks, label):
     topix = [{"date": d, "o": 50.0, "h": 50.0, "l": 50.0, "c": 50.0, "v": 1.0} for d in mondays]
     monkeypatch.setattr(weekly_chart, "_read_weekly_bars",
                         lambda c: (topix if with_topix else []) if c == price.TOPIX_WEEKLY_CODE else bars)
-    monkeypatch.setattr(weekly_chart, "_read_daily_closes", lambda c: {})
+    monkeypatch.setattr(weekly_chart, "read_daily_bars", lambda c: {})
     monkeypatch.setattr(price, "load_weekly_splits", lambda c: [])
     monkeypatch.setattr(helpers, "_episode_kessan_events", lambda *a: [])
     rows = [{"date": (mondays[i] + timedelta(days=4)).isoformat(), "buy_shares": 100, "sell_shares": 10,

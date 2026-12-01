@@ -329,6 +329,7 @@ def trade_history():
     kessan_cache: dict = {}
     for ep in fill_episodes:
         ep["round_trips"] = build_round_trips(ep)
+        ep["show_chart"] = _show_episode_chart(ep, ep["round_trips"])
         # 建てロットの戦略 (issue #492 段階2)。エピソードの戦略と違う行に印を付ける
         attach_lot_strategies(ep, fill_strategies)
         # 現物は往復行の出口を手で選べる。その候補 (売り fill と、向けられている株数)
@@ -760,6 +761,14 @@ def save_lot_match():
     return jsonify({"ok": True})
 
 
+def _show_episode_chart(ep, round_trips):
+    """現引で終わるだけの信用ラウンドと、現引で受け入れただけの現物ラウンドを除く。"""
+    if round_trips and all(row["genbiki"] for row in round_trips):
+        return False
+    fills = ep.get("fills") or []
+    return not fills or any(fill.get("trade_kind") != "現引" for fill in fills)
+
+
 @trade_history_bp.route("/trade-history/chart")
 def episode_chart():
     """エピソード1件分の週足チャート SVG を返す (issue #366)。
@@ -774,6 +783,8 @@ def episode_chart():
     ep = build_episode_for_key(episode_key)
     if ep is None:
         return '<div class="ep-chart-note">この建玉ラウンドが見つかりません。</div>'
+    if not _show_episode_chart(ep, build_round_trips(ep)):
+        return "", 204
     # defense=1 のときだけ、エピソードの戦略の出口ルールで防衛線を重ねる (issue #492)。
     # 線を枠に収めるぶん縦軸が広がり株価が小さく見えるので、画面の切り替えで選ばせる。
     # 未分類なら線は出ない

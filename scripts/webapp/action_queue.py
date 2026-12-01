@@ -439,6 +439,25 @@ def _exit_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, 
     return items
 
 
+def recent_ma_recovery(record: Dict[str, Any], rule: Any, state: Any,
+                       today: date) -> Optional[Dict[str, Any]]:
+    """今日のアクションとチャートに出す、現在の戦略の直近の回復記録。"""
+    strategy = (record.get("memo") or {}).get("trade_idea")
+    if (record.get("status") not in ("1保", "2準") or not isinstance(rule, dict)
+            or not isinstance(state, dict)
+            or not str(state.get("cycle_id", "")).endswith(f"|{strategy}|{ps.exit_rule_id(rule)}")):
+        return None
+    recoveries = [x for x in state.get("recoveries") or [] if isinstance(x, dict) and x.get("date")]
+    if not recoveries:
+        return None
+    last = max(recoveries, key=lambda x: str(x["date"]))
+    if any(str(e.get("date") or "") > str(last["date"])
+           for e in state.get("events") or [] if isinstance(e, dict)):
+        return None
+    day = date.fromisoformat(str(last["date"]))
+    return last if 0 <= _busdays_since(day, today) < SIGNAL_SHOW_BUSDAYS else None
+
+
 def _recovery_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, str]]:
     """「防」のあと MA の上に戻った保有・準保有を、戻った日から3営業日、ステータスごとに1行で出す (issue #526)。
 
@@ -453,19 +472,10 @@ def _recovery_items(today: date, mat: Optional[_Material] = None) -> List[Dict[s
         status, code_s = r.get("status"), r["code_s"]
         strategy = (r.get("memo") or {}).get("trade_idea")
         rule, state = rules.get(strategy), states.get(code_s)
-        if (status not in ("1保", "2準") or not isinstance(rule, dict) or not isinstance(state, dict)
-                or not str(state.get("cycle_id", "")).endswith(f"|{strategy}|{ps.exit_rule_id(rule)}")):
-            continue
-        recoveries = [x for x in state.get("recoveries") or [] if isinstance(x, dict) and x.get("date")]
-        if not recoveries:
-            continue
-        last = max(recoveries, key=lambda x: str(x["date"]))
-        if any(str(e.get("date") or "") > str(last["date"])
-               for e in state.get("events") or [] if isinstance(e, dict)):
+        last = recent_ma_recovery(r, rule, state, today)
+        if last is None:
             continue
         day = date.fromisoformat(str(last["date"]))
-        if not 0 <= _busdays_since(day, today) < SIGNAL_SHOW_BUSDAYS:
-            continue
         # どの戦略の MA かが分かるよう戦略名を前に付ける (例: GARP日足50MA)
         line = strategy + (last.get("ma_label") or "MA")
         if isinstance(last.get("ma_value"), (int, float)):

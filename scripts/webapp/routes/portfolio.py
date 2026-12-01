@@ -1616,7 +1616,24 @@ def charts_weekly(code_s):
 
     if not re.fullmatch(r"[0-9][0-9A-Z]{3}", code_s):
         abort(404)
-    return render_weekly_chart_html(build_weekly_chart_data(code_s))
+    data = build_weekly_chart_data(code_s)
+    if data is None:
+        return render_weekly_chart_html(None)
+
+    llm = ps.latest_stage_llm_map().get(code_s)
+    if llm and llm.get("stage") and llm.get("week"):
+        data["stage_llm"] = llm
+
+    record = ps.get_record(code_s) or {}
+    strategy = (record.get("memo") or {}).get("trade_idea")
+    if record.get("status") in ("1保", "2準") and strategy:
+        from webapp.action_queue import recent_ma_recovery
+
+        rule = next((idea.get("exit_rule") for idea in ps.list_trade_ideas()
+                     if idea.get("name") == strategy), None)
+        state = ps.list_exit_alert_states().get(code_s)
+        data["recovery"] = recent_ma_recovery(record, rule, state, get_price_day(datetime.datetime.now()))
+    return render_weekly_chart_html(data)
 
 
 @portfolio_bp.route("/portfolio/shikiho")

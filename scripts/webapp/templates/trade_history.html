@@ -176,7 +176,7 @@
 {# digits/bold は明細テーブル (往復行) 用。明細は %.2f・非太字で、エピソード行より
    細かい粒度を出す (issue #421 で往復行に置き換わる前の fill 明細と同じ書式)。 #}
 {% macro return_pct_cell(pct, provisional=false, title="", digits=1, bold=true) %}
-<span style="color:{{ ('var(--th-pos-prov)' if pct >= 0 else 'var(--th-neg-prov)') if provisional else ('var(--th-pos)' if pct >= 0 else 'var(--th-neg)') }};{% if bold %}font-weight:600;{% endif %}"{% if title %} title="{{ title }}"{% endif %}>{{ '+' if pct >= 0 else '' }}{{ ("%." ~ digits ~ "f")|format(pct) }}%</span>
+<span data-sort-value="{{ pct }}" style="color:{{ ('var(--th-pos-prov)' if pct >= 0 else 'var(--th-neg-prov)') if provisional else ('var(--th-pos)' if pct >= 0 else 'var(--th-neg)') }};{% if bold %}font-weight:600;{% endif %}"{% if title %} title="{{ title }}"{% endif %}>{{ '+' if pct >= 0 else '' }}{{ ("%." ~ digits ~ "f")|format(pct) }}%</span>
 {%- endmacro %}
 
 {# 株数セル。主の値は同時に持っていた最大株数 (ピーク)。買い直しで延べ株数がそれを上回るときだけ
@@ -287,9 +287,9 @@
         {% if ep.split_suspect %}
         <span style="color:#666;">—</span>
         {% elif ep.pl and ep.pl.profit_amount is not none %}
-        <span style="color:{{ 'var(--th-pos)' if ep.pl.profit_amount >= 0 else 'var(--th-neg)' }};">{{ "{:+,}".format(ep.pl.profit_amount) }}円</span>
+        <span data-sort-value="{{ ep.pl.profit_amount }}" style="color:{{ 'var(--th-pos)' if ep.pl.profit_amount >= 0 else 'var(--th-neg)' }};">{{ "{:+,}".format(ep.pl.profit_amount) }}円</span>
         {% elif not ep.closed and ep.open_pl and ep.open_pl.realized %}
-        <span style="color:{{ 'var(--th-pos)' if ep.open_pl.realized >= 0 else 'var(--th-neg)' }};">{{ "{:+,}".format(ep.open_pl.realized) }}円</span>
+        <span data-sort-value="{{ ep.open_pl.realized }}" style="color:{{ 'var(--th-pos)' if ep.open_pl.realized >= 0 else 'var(--th-neg)' }};">{{ "{:+,}".format(ep.open_pl.realized) }}円</span>
         {% else %}<span style="color:#666;">—</span>{% endif %}
       </td>
       {# 含み損益列 (保有中のみ) #}
@@ -297,7 +297,7 @@
         {% if ep.split_suspect %}
         <span style="color:#666;">—</span>
         {% elif not ep.closed and ep.open_pl and ep.open_pl.unrealized is not none %}
-        <span style="color:{{ 'var(--th-pos)' if ep.open_pl.unrealized >= 0 else 'var(--th-neg)' }};">{{ "{:+,}".format(ep.open_pl.unrealized) }}円</span>
+        <span data-sort-value="{{ ep.open_pl.unrealized }}" style="color:{{ 'var(--th-pos)' if ep.open_pl.unrealized >= 0 else 'var(--th-neg)' }};">{{ "{:+,}".format(ep.open_pl.unrealized) }}円</span>
         {% elif not ep.closed %}
         <span style="color:#666;" title="現在値が取得できないため含み損益は非表示">—</span>
         {% else %}<span style="color:#666;">—</span>{% endif %}
@@ -308,7 +308,7 @@
       <td colspan="8" style="padding:0.3em 0.5em 0.6em;">
         {# issue #366: 左に往復明細、右にチャートを並べる。数字と形を目を動かさずに
            見比べられるようにする。狭い画面では wrap して縦積みに戻る。 #}
-        <div class="ep-detail-cols">
+        <div class="ep-detail-cols{% if not ep.show_chart %} ep-detail-cols-single{% endif %}">
         <div class="ep-detail-left">
         {# issue #421: 買と売を往復1行に畳んだ明細。実際に下した売買判断の単位で読める。
            信用は証券会社CSVの建玉対応 (tate_date/tate_price)、現物は FIFO で対応づける。 #}
@@ -417,6 +417,7 @@
         {# issue #366: このラウンド専用の週足チャート。SVG は初回展開時に
            /trade-history/chart から取得して差し込む (433 ラウンド分を初期HTMLに
            埋めると issue #406 の初期HTML削減と矛盾するため)。 #}
+        {% if ep.show_chart %}
         <div class="ep-chart-box" data-episode-key="{{ ep.episode_key }}"
              data-url="{{ url_for('trade_history.episode_chart') }}">
           {# 線の表示切り替え。設定は全チャート共通で、ブラウザに覚えさせる。
@@ -429,9 +430,16 @@
           </div>
           <div class="ep-chart-slot" style="color:#666;font-size:0.8em;">読み込み中…</div>
         </div>
+        {% endif %}
         </div>{# /ep-detail-cols #}
       </td>
     </tr>
+{% endmacro %}
+
+{% macro trade_sort_header(label) %}
+<th scope="col" style="text-align:right;white-space:nowrap;">
+  <button type="button" class="th-sort-button">{{ label }} <span aria-hidden="true">↕</span></button>
+</th>
 {% endmacro %}
 
 {# issue #406: 今年分と保有中を初期表示し、過去年は折りたたんで初期HTML量を抑える。
@@ -451,9 +459,9 @@
       <th style="white-space:nowrap;">売買戦略</th>
       <th style="white-space:nowrap;">期間</th>
       <th style="text-align:right;white-space:nowrap;" title="同時に持っていた最大株数。買い直しで延べ株数が上回るときは「延N」、保有中は「残N」を併記します">株数</th>
-      <th style="text-align:right;white-space:nowrap;">リターン</th>
-      <th style="text-align:right;white-space:nowrap;">実現損益</th>
-      <th style="text-align:right;white-space:nowrap;">含み損益</th>
+      {{ trade_sort_header("リターン") }}
+      {{ trade_sort_header("実現損益") }}
+      {{ trade_sort_header("含み損益") }}
     </tr>
   </thead>
   <tbody>
@@ -503,9 +511,9 @@
       <th style="white-space:nowrap;">売買戦略</th>
       <th style="white-space:nowrap;">期間</th>
       <th style="text-align:right;white-space:nowrap;" title="同時に持っていた最大株数。買い直しで延べ株数が上回るときは「延N」、保有中は「残N」を併記します">株数</th>
-      <th style="text-align:right;white-space:nowrap;">リターン</th>
-      <th style="text-align:right;white-space:nowrap;">実現損益</th>
-      <th style="text-align:right;white-space:nowrap;">含み損益</th>
+      {{ trade_sort_header("リターン") }}
+      {{ trade_sort_header("実現損益") }}
+      {{ trade_sort_header("含み損益") }}
     </tr>
   </thead>
   <tbody>
@@ -579,13 +587,13 @@
         {% else %}
           {% set breakdown = "" %}
         {% endif %}
-        <span style="color:{{ 'var(--th-pos)' if r.realized_total >= 0 else 'var(--th-neg)' }};"{% if breakdown %} title="{{ breakdown }}"{% endif %}>{{ "{:+,}".format(r.realized_total) }}円</span>
+        <span data-sort-value="{{ r.realized_total }}" style="color:{{ 'var(--th-pos)' if r.realized_total >= 0 else 'var(--th-neg)' }};"{% if breakdown %} title="{{ breakdown }}"{% endif %}>{{ "{:+,}".format(r.realized_total) }}円</span>
         {% else %}<span style="color:#666;">—</span>{% endif %}
       </td>
       {# 含み損益列: 保有分の評価 (部分売り確定分は実現損益列に合算済み) #}
       <td style="text-align:right;white-space:nowrap;">
         {% if r.open_unrealized is not none %}
-        <span style="color:{{ 'var(--th-pos)' if r.open_unrealized >= 0 else 'var(--th-neg)' }};">{{ "{:+,}".format(r.open_unrealized) }}円{% if r.open_unrealized_partial %}*{% endif %}</span>
+        <span data-sort-value="{{ r.open_unrealized }}" style="color:{{ 'var(--th-pos)' if r.open_unrealized >= 0 else 'var(--th-neg)' }};">{{ "{:+,}".format(r.open_unrealized) }}円{% if r.open_unrealized_partial %}*{% endif %}</span>
         {% else %}<span style="color:#666;">—</span>{% endif %}
       </td>
     </tr>
@@ -811,6 +819,36 @@
       btn.classList.add('active');
       var panel = document.getElementById(btn.dataset.tab);
       if (panel) panel.style.display = '';
+    });
+  });
+  // 表ごとに数値で並べ替え、明細を親行と一緒に移動する。
+  document.querySelectorAll('.th-sort-button').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var header = button.parentElement;
+      var table = header.closest('table');
+      var ascending = header.getAttribute('aria-sort') === 'descending';
+      table.querySelectorAll('thead .th-sort-button').forEach(function (other) {
+        other.parentElement.removeAttribute('aria-sort');
+        other.querySelector('span').textContent = '↕';
+      });
+      header.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+      button.querySelector('span').textContent = ascending ? '↑' : '↓';
+
+      var body = table.tBodies[0];
+      var entries = Array.from(body.rows).filter(function (row) {
+        return row.matches('.th-ep-row, .th-stock-row');
+      }).map(function (row) {
+        var number = row.cells[header.cellIndex].querySelector('[data-sort-value]');
+        return {row: row, detail: row.nextElementSibling, value: number ? Number(number.dataset.sortValue) : NaN};
+      });
+      entries.sort(function (a, b) {
+        if (!Number.isFinite(a.value)) return Number.isFinite(b.value) ? 1 : 0;
+        if (!Number.isFinite(b.value)) return -1;
+        return ascending ? a.value - b.value : b.value - a.value;
+      });
+      entries.forEach(function (entry) {
+        body.append(entry.row, entry.detail);
+      });
     });
   });
   // 売買履歴エピソード行のクリック展開 (issue #387 Phase4b)

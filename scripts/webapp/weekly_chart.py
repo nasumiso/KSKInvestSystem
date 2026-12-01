@@ -1,6 +1,6 @@
 """チャート一覧の自前の週足チャート (issue #585)。
 
-週足キャッシュ (2年・確定週だけ) から、ローソク足・10/30/40週線・出来高・決算日と、
+週足キャッシュ (2年) と直近の日足キャッシュから、ローソク足・10/30/40週線・出来高・決算日と、
 信用残 (#612) の買残・売残・買い方の平均建値・評価損益率を、手書きの SVG で描く。
 中身 (期間・移動平均・出来高) は stage_llm.render_chart の LLM 用画像とそろえる。
 WebApp は yfinance を呼ばないので、キャッシュに無いものは描かない。
@@ -10,7 +10,7 @@ WebApp は yfinance を呼ばないので、キャッシュに無いものは描
 
 import html
 import math
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from jinja2.utils import htmlsafe_json_dumps
@@ -57,20 +57,40 @@ def _read_weekly_bars(code_s: str) -> List[Dict[str, Any]]:
     return bars
 
 
-def _read_daily_closes(code_s: str) -> Dict[str, float]:
-    """日足キャッシュ (3か月) の {日付: 終値}。無ければ空。"""
+def read_daily_bars(code_s: str) -> Dict[date, Dict[str, float]]:
+    """日足キャッシュから、価格日までの OHLC と出来高を読む。"""
     import price
+    from ks_util import get_price_day
 
     _, rows = price._load_yfinance_cache(price.YFINANCE_CACHE_FNAME % code_s)
-    out = {}
-    for r in rows or []:
+    price_day = get_price_day(datetime.now())
+    bars = {}
+    for row in rows or []:
         try:
-            d = price.parse_date_str(str(r[0]))
-            if d is not None:
-                out[d.isoformat()] = _num(r[4])
+            d = price.parse_date_str(str(row[0]))
+            o, h, l, c, v = map(_num, row[1:6])
         except (IndexError, ValueError, TypeError):
             continue
-    return out
+        if (d is not None and d <= price_day and all(math.isfinite(x) for x in (o, h, l, c, v))
+                and l > 0 and l <= min(o, c) <= max(o, c) <= h and v >= 0):
+            bars[d] = {"o": o, "h": h, "l": l, "c": c, "v": v}
+    return bars
+
+
+def weeks_from_daily(daily: Dict[date, Dict[str, float]], last_week: date) -> List[Dict[str, Any]]:
+    """週足キャッシュより新しい営業日を週ごとにまとめる。"""
+    weeks: Dict[date, Dict[str, Any]] = {}
+    for day, bar in sorted(daily.items()):
+        monday = day - timedelta(days=day.weekday())
+        if monday <= last_week:
+            continue
+        week = weeks.get(monday)
+        if week is None:
+            weeks[monday] = {**bar, "date": monday, "through": day}
+        else:
+            week.update(h=max(week["h"], bar["h"]), l=min(week["l"], bar["l"]),
+                        c=bar["c"], v=week["v"] + bar["v"], through=day)
+    return list(weeks.values())
 
 
 def _moving_average(closes: List[float], w: int) -> List[Optional[float]]:
@@ -121,14 +141,18 @@ def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
     bars = _read_weekly_bars(code_s)
     if len(bars) < MIN_WEEKS:
         return None
+    daily_bars = read_daily_bars(code_s)
+    newer_bars = weeks_from_daily(daily_bars, bars[-1]["date"])
+    last_week = _week_key(bars[-1]["date"])
+    fridays = {(b["date"] + timedelta(days=4)).isoformat(): b["c"] for b in bars}
+    rs = _rs_series(bars) + [None] * len(newer_bars)
+    bars = bars + newer_bars
     closes = [b["c"] for b in bars]
     mas = {w: _moving_average(closes, w) for w in MA_WINDOWS}
-    rs = _rs_series(bars)
     rs_highs = _rs_highs(rs)
 
     splits = price.load_weekly_splits(code_s)
-    daily = _read_daily_closes(code_s)
-    fridays = {(b["date"] + timedelta(days=4)).isoformat(): b["c"] for b in bars}
+    daily = {d.isoformat(): b["c"] for d, b in daily_bars.items()}
     credit = credit_history.chart_rows(code_s, daily, splits or [], fridays)
     credit_by_week = {_week_key(date.fromisoformat(r["date"])): r for r in credit}
 
@@ -141,14 +165,11 @@ def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
             "buy": cr.get("buy_shares"), "sell": cr.get("sell_shares"), "ratio": cr.get("ratio"),
             "avg_cost": cr.get("avg_cost"), "eval_rate": cr.get("eval_rate"),
             "rs": rs[i], "rs_high": rs_highs[i],
+            "through": b["through"].isoformat() if "through" in b else None,
         })
 
-    # 週の途中の最新値: 最新の確定週より後の、日足の終値と信用残
-    last_week = _week_key(bars[-1]["date"])
+    # 信用残の集計日を週足の価格日と区別して表示する。
     latest: Dict[str, Any] = {}
-    newer_days = sorted(d for d in daily if _week_key(date.fromisoformat(d)) > last_week)
-    if newer_days:
-        latest.update({"date": newer_days[-1], "close": daily[newer_days[-1]]})
     if credit and _week_key(date.fromisoformat(credit[-1]["date"])) > last_week:
         cr = credit[-1]
         latest.update({"credit_date": cr["date"], "buy": cr["buy_shares"], "sell": cr["sell_shares"],
@@ -226,6 +247,25 @@ def render_weekly_chart_html(data: Optional[Dict[str, Any]]) -> str:
     # ---- 価格の段 (対数目盛)
     values = [w["h"] for w in weeks] + [w["l"] for w in weeks] + [
         w[k] for w in weeks for k in ("ma10", "ma30", "ma40", "avg_cost") if w[k]]
+    notes = []
+    stage = data.get("stage_llm")
+    if stage:
+        friday = date.fromisoformat(stage["week"]) + timedelta(days=4)
+        notes.append(f'LLM {html.escape(stage["stage"])}（{friday.month}/{friday.day}終了週の判定）')
+    recovery = data.get("recovery")
+    recovery_idx = None
+    if recovery and isinstance(recovery.get("ma_value"), (int, float)) and recovery["ma_value"] > 0:
+        day = date.fromisoformat(recovery["date"])
+        monday = (day - timedelta(days=day.weekday())).isoformat()
+        recovery_idx = next((i for i, w in enumerate(weeks) if w["date"] == monday), None)
+        line = f'{day.month}/{day.day} MA回復の基準 {recovery["ma_value"]:,.0f}円'
+        if recovery.get("ma_label"):
+            line += f'（{html.escape(recovery["ma_label"])}）'
+        if isinstance(recovery.get("close"), (int, float)):
+            line += f'（当日終値 {recovery["close"]:,.0f}円）'
+        notes.append(line)
+        if recovery_idx is not None:
+            values.append(recovery["ma_value"])
     lo, hi = min(v for v in values if v > 0), max(values)
     span = math.log(hi) - math.log(lo) or 1.0
     lo_l, hi_l = math.log(lo) - span * 0.03, math.log(hi) + span * 0.03
@@ -263,6 +303,12 @@ def render_weekly_chart_html(data: Optional[Dict[str, Any]]) -> str:
                               for x, w in zip(xs, weeks)], MA_COLORS[win]))
     out.append(_polyline([(x, py(w["avg_cost"])) if w["avg_cost"] else None
                           for x, w in zip(xs, weeks)], "#333", 1.4, "4,3"))
+    if recovery_idx is not None:
+        y = _f(py(recovery["ma_value"]))
+        x = xs[recovery_idx]
+        out.append('<line class="wk-recovery-line" x1="%s" x2="%s" y1="%s" y2="%s" '
+                   'stroke="#333" stroke-dasharray="3,2"><title>MA回復の基準</title></line>' %
+                   (_f(max(LEFT, x - 12)), _f(min(W - RIGHT, x + 12)), y, y))
     # RSライン: 価格の段の下の帯に、最小〜最大を線形で当てる (形を見る線なので目盛りは付けない)
     rs_vals = [w["rs"] for w in weeks if w.get("rs") is not None]
     if len(rs_vals) >= 2:
@@ -362,5 +408,6 @@ def render_weekly_chart_html(data: Optional[Dict[str, Any]]) -> str:
            'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">%s</svg>') % (
         W, H, LEFT, "%.4f" % step, "".join(out))
     payload = {"weeks": weeks, "latest": data["latest"], "splits_known": data["splits_known"]}
-    return ('<div class="wk-legend"></div>%s<script type="application/json" class="wk-data">%s</script>'
-            % (svg, htmlsafe_json_dumps(payload)))
+    meta = "".join(f'<div class="wk-latest">{note}</div>' for note in notes)
+    return ('<div class="wk-legend"></div>%s%s<script type="application/json" class="wk-data">%s</script>'
+            % (meta, svg, htmlsafe_json_dumps(payload)))

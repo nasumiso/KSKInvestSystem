@@ -5469,7 +5469,7 @@ def _week_range(bar: Tuple[float, ...]) -> Tuple[float, float]:
 def _episode_window(ep: Dict[str, Any], latest: Optional[date]) -> Tuple[date, date]:
     """エピソードの表示窓 (start, end) を月曜アンカーで返す。
 
-    start = open_date - 4週 / end = (close_date or 直近確定週) + 4週。
+    start = open_date - 4週 / end = (close_date or 最新の表示週) + 4週。
     保有中は末尾の余白を取らない (まだ先が無いため)。
     """
     start = _monday_of(date.fromisoformat(ep["open_date"])) - timedelta(weeks=_EP_CHART_PAD_WEEKS)
@@ -5733,8 +5733,29 @@ def build_episode_chart(ep: Dict[str, Any], width: int = 440, height: int = 200,
     if not bars:
         return '<div class="ep-chart-note">週足の株価データがありません。</div>'
 
+    from webapp.weekly_chart import read_daily_bars, weeks_from_daily
+
+    confirmed_week = max(bars)
+    split_adjustments = ep.get("split_adjustments") or []
+    cache_date = None
+    if split_adjustments:
+        cache_date = _weekly_cache_saved_date(ep["code_s"]) or confirmed_week
+    start_d, end_d = _episode_window(ep, confirmed_week)
+    daily_weeks = {}
+    if not ep.get("close_date") or end_d > confirmed_week:
+        daily = read_daily_bars(ep["code_s"])
+        # 週足キャッシュの取得後に分割があれば、価格の基準がそろう週足更新を待つ。
+        last_day = max(daily, default=date.min)
+        if not any(cache_date < date.fromisoformat(ev["ex_date"]) <= last_day
+                   for ev in split_adjustments):
+            for week in weeks_from_daily(daily, confirmed_week):
+                d = week["date"]
+                daily_weeks[d] = week["through"]
+                bars[d] = (week["c"], week["v"], week["h"], week["l"])
+
     latest = max(bars)
-    start_d, end_d = _episode_window(ep, latest)
+    if not ep.get("close_date"):
+        end_d = latest
     # 窓の右端はデータのある範囲まで縮める (未来側の空白を出さない)。
     end_d = min(end_d, latest)
     series = sorted((d, v[0], v[1]) for d, v in bars.items() if start_d <= d <= end_d)
@@ -5742,10 +5763,9 @@ def build_episode_chart(ep: Dict[str, Any], width: int = 440, height: int = 200,
         return '<div class="ep-chart-note">この期間の週足データが足りません。</div>'
     start_d, end_d = series[0][0], series[-1][0]
 
-    cache_date = _weekly_cache_saved_date(ep["code_s"]) if ep.get("split_adjustments") else None
     markers, skipped = _episode_markers(ep, bars, cache_date)
 
-    pad_l, pad_r, pad_t, pad_b = 42, 6, 10, 17
+    pad_l, pad_r, pad_t, pad_b = 42, 10, 10, 17
     vol_h = 30  # 下部の出来高帯
     inner_w = width - pad_l - pad_r
     price_h = height - pad_t - pad_b - vol_h
@@ -5774,13 +5794,14 @@ def build_episode_chart(ep: Dict[str, Any], width: int = 440, height: int = 200,
     hi += span * 0.08
     span = hi - lo
 
-    days = max((end_d - start_d).days, 1)
-    x_of = lambda d: pad_l + inner_w * ((d - start_d).days / days)
+    # 左右に半週分を取って、端の出来高と約定マーカーまで収める。
+    days = (end_d - start_d).days + 7
+    x_of = lambda d: pad_l + inner_w * (((d - start_d).days + 3.5) / days)
     y_of = lambda v: pad_t + price_h * (1 - (v - lo) / span)
     vol_top = pad_t + price_h + 6
     vol_max = max((v for _, _, v in series), default=0) or 1.0
     # 週足バーの横幅 (隣接週との間隔から算出し、隙間を少し空ける)。
-    bar_w = max(inner_w / max(len(series), 1) * 0.62, 1.2)
+    bar_w = max(inner_w * 7 / days * 0.62, 1.2)
 
     parts: List[str] = [
         '<svg class="ep-chart" viewBox="0 0 %d %d" width="100%%" height="%d" '
@@ -5951,12 +5972,15 @@ def build_episode_chart(ep: Dict[str, Any], width: int = 440, height: int = 200,
     if skipped:
         parts.append('<div class="ep-chart-note">%d件の約定は分割・併合の可能性があり '
                      '(未換算)、株価と揃わないため表示していません。</div>' % skipped)
-    # 週足は確定した週までしか無いので、それより後の約定はマーカーも線も出ない。
+    if end_d in daily_weeks:
+        through = daily_weeks[end_d]
+        parts.append(f'<div class="ep-chart-note">最新週足は {through.month}/{through.day} までの日足を集計</div>')
+    # 日足で補った週より後の約定も、対応する株価データが届くまで描けない。
     # 黙って消えると描画の不具合に見えるため件数を知らせる。
     unconfirmed = sum(1 for f in ep.get("fills") or []
                       if f.get("trade_date")
                       and _monday_of(date.fromisoformat(f["trade_date"])) > latest)
     if unconfirmed:
-        parts.append('<div class="ep-chart-note">直近の約定 %d件は、週足が確定すると'
+        parts.append('<div class="ep-chart-note">直近の約定 %d件は、株価データが更新されると'
                      '表示されます。</div>' % unconfirmed)
     return "".join(parts)

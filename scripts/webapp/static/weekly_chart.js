@@ -16,9 +16,10 @@
   function swatch(color, dashed) {
     return '<span class="wk-sw" style="border-top:2px ' + (dashed ? 'dashed' : 'solid') + ' ' + color + '"></span>';
   }
-  // 凡例は週末の値 (週足の月曜ラベル + 4日 = 金曜で表示)
+  // 日足から補った週は実際の最終営業日を出す。
   function weekLegend(w) {
-    return '<div><span class="wk-k">週末 ' + mdOf(w.date, 4, false) + '</span> 終値 <b>' + fmtNum(w.c) + '</b>'
+    var label = w.through ? mdOf(w.through, 0, true) + 'まで' : '週末 ' + mdOf(w.date, 4, false);
+    return '<div><span class="wk-k">' + label + '</span> 終値 <b>' + fmtNum(w.c) + '</b>'
       + swatch('#e90') + '10週 ' + fmtNum(w.ma10) + swatch('#090') + '30週 ' + fmtNum(w.ma30)
       + swatch('#909') + '40週 ' + fmtNum(w.ma40) + swatch('#333', true) + '買い方の平均建値 ' + fmtNum(w.avg_cost)
       + (w.rs_high ? ' <span class="wk-rs-high" title="RSライン (対TOPIX) が52週の新高値">● RS新高値</span>' : '') + '</div>'
@@ -29,7 +30,6 @@
   // 週の途中の最新値は、週末の凡例と分けて日付を付けて出す
   function latestLegend(data) {
     var x = data.latest, parts = [];
-    if (x && x.date) parts.push(mdOf(x.date, 0, true) + ' 終値 ' + fmtNum(x.close));
     if (x && x.credit_date) {
       parts.push('信用 ' + mdOf(x.credit_date, 0, true) + ' 買残 ' + fmtShares(x.buy) + ' 売残 '
         + fmtShares(x.sell) + ' 評価損益率 ' + fmtRate(x.eval_rate));
