@@ -694,6 +694,21 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 
+/* data-remember-open の details は、開・閉の両方を localStorage に記憶して戻す (issue #624)。
+   値が同じなら銘柄をまたいで同じ状態になる (銘柄詳細の評価台帳)。上の details[id] は「開」だけを戻す。 */
+document.addEventListener('DOMContentLoaded', function() {
+  document.querySelectorAll('details[data-remember-open]').forEach(function(d) {
+    var key = 'details-state:' + d.dataset.rememberOpen;
+    var saved = localStorage.getItem(key);
+    if (saved === '1') d.open = true;
+    if (saved === '0') d.open = false;
+    d.addEventListener('toggle', function() {
+      localStorage.setItem(key, d.open ? '1' : '0');
+    });
+  });
+});
+
+
 /* U10: 見た目を増やさず、既存のクリック編集をキーボードでも開く。 */
 document.addEventListener('DOMContentLoaded', function() {
   document.querySelectorAll('.portfolio-list td.editable, .portfolio-list td[data-stop]').forEach(function(cell) {
