@@ -46,6 +46,8 @@ EXPIRING_DAYS = 7
 _TRIGGER_RE = re.compile(r"([\d,]+(?:\.\d+)?)円以下")
 _LIMIT_RE = re.compile(r"指値([\d,]+(?:\.\d+)?)円")
 _EXPIRY_RE = re.compile(r"(\d{4})/(\d{1,2})/(\d{1,2})")
+# 状況(逆指値) のうち、逆指値が効いている状態。逆指値注文は「待機中」、逆指値付通常注文は「受付」になる
+ACTIVE_STOP_STATUSES = ("待機中", "受付")
 
 STATUSES = ("missing", "inactive_only", "short", "covered", "unconfirmed")
 STATUS_LABEL = {"missing": "逆指値なし", "inactive_only": "無効・期限切れだけ", "short": "株数不足",
@@ -72,7 +74,7 @@ def parse_rakuten_orders(rows: List[List[str]]) -> Dict[str, Any]:
     """楽天の注文照会 CSV の行から、売りの逆指値を注文番号ごとにまとめる。
 
     逆指値条件が入っている行だけを見る (注文方法の名前では絞らない)。同じ注文番号に
-    「待機中」と「無効」(繰越の控え) の2行が出るので、待機中が1行でもあれば有効とする。
+    「待機中」と「無効」(繰越の控え) の2行が出るので、待機中 (逆指値付通常注文は受付) が1行でもあれば有効とする。
     Returns: {"orders": [...], "unparsed": [{"order_no", "code_s", "condition"}]}
     """
     header = rows[0]
@@ -123,7 +125,7 @@ def parse_rakuten_orders(rows: List[List[str]]) -> Dict[str, Any]:
                 "remaining_qty": int((qty or 0) - (done or 0)),
                 "active": False, "condition": condition,
             }
-        if get(row, "状況(逆指値)") == "待機中":
+        if get(row, "状況(逆指値)") in ACTIVE_STOP_STATUSES:
             order["active"] = True
     orders = sorted(by_no.values(), key=lambda o: (o["code_s"], o["order_no"]))
     return {"orders": orders, "unparsed": unparsed}

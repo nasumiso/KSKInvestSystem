@@ -61,7 +61,7 @@ SBI の CSV は名前で中身が分からないので、`iconv -f SHIFT_JIS -t 
 deploy/macmini.sh run python stop_orders.py check --import
 ```
 
-楽天の玉は、確認済み・逆指値なし・無効だけ・株数不足のどれかになる。SBI の玉は注文を取らないので「未確認」になる。現物は、損切り幅か MA の線がある戦略の玉だけが対象。
+楽天の玉は、確認済み・逆指値なし・無効だけ・株数不足のどれかになる。逆指値注文 (状況(逆指値)「待機中」) と逆指値付通常注文 (「受付」) の両方を有効と数える。SBI の玉は注文を取らないので「未確認」になる。現物は、損切り幅か MA の線がある戦略の玉だけが対象。
 
 ## 4. 報告
 
@@ -88,9 +88,11 @@ deploy/macmini.sh run python stop_orders.py check --import
 deploy/macmini.sh run bash -c 'cd ~/shintakane_data && find trade_history portfolio_csv stop_orders/raw -name "*.csv" -exec shasum -a 256 {} +' \
   | awk '{print $1}' | sort -u > "$SCRATCH/ops_hashes.txt"
 # MBA の Downloads の証券会社の CSV のうち、同じハッシュがあるものを候補にする
-cd ~/Downloads && for f in assetbalance*.csv marginbalance*.csv tradehistory*.csv stockorder*.csv SaveFile*.csv; do
-  [ -f "$f" ] && grep -qx "$(shasum -a 256 "$f" | awk '{print $1}')" "$SCRATCH/ops_hashes.txt" && echo "$f"
-done
+# zsh は一致するファイルが無いグロブでエラーになり、ループごと止まる。bash で nullglob にして回す
+cd ~/Downloads && bash -c 'shopt -s nullglob
+for f in assetbalance*.csv marginbalance*.csv tradehistory*.csv stockorder*.csv SaveFile*.csv; do
+  grep -qx "$(shasum -a 256 "$f" | cut -d" " -f1)" "$0" && echo "$f"
+done' "$SCRATCH/ops_hashes.txt"
 ```
 
 候補の一覧をユーザーに見せ、OK をもらってから `mv` で `~/.Trash/` へ移す。運用機にないものは残し、何が残ったかを伝える。
