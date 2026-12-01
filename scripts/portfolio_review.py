@@ -308,7 +308,9 @@ def build_review_dataset(*, today: str, generated_at: str,
         closes: 前回の日付より後の終値 {code_s: {"YYYY-MM-DD": 終値}} (価格の線の照合用)
     """
     stop_widths = trade_review._stop_loss_widths(episodes, trade_ideas, fill_strategies)
-    pf = trade_review._portfolio(episodes, exposure_history, records, stocks, stop_widths)
+    pf = trade_review._portfolio(
+        episodes, exposure_history, records, stocks, stop_widths, today,
+        lambda ep, day, price: trade_review._lot_over(ep, day, price, trade_ideas, fill_strategies))
     holdings = {h["code_s"]: h for h in pf["holdings"]}
     memo = {r["code_s"]: r.get("memo") or {} for r in records}
     since = previous["date"] if previous else (
