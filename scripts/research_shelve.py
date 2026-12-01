@@ -25,6 +25,7 @@ import re
 import threading
 import unicodedata
 from contextlib import contextmanager
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 from db_shelve import RESEARCH_SHELVE, ShelveDB
@@ -587,28 +588,23 @@ def has_shikiho_comment(record: Optional[Dict[str, Any]], period: str) -> bool:
     )
 
 
-def current_shikiho_period() -> str:
-    """現在月から四季報の発行時期を返す。
+# 公表済みの発売日。出典: https://str.toyokeizai.net/magazine/shikiho/20261216/
+_SHIKIHO_RELEASE_DAYS = {(2026, 12): 16}
+_SHIKIHO_DEFAULT_RELEASE_DAY = 21
 
-    発売月の翌月までがその号:
-    12月・1月・2月 → X.12（新春号）
-     3月・4月・5月 → X.3 （春号）
-     6月・7月・8月 → X.6 （夏号）
-     9月・10月・11月 → X.9 （秋号）
-    """
-    from datetime import date as _date
-    today = _date.today()
-    yy = today.year % 100
-    m = today.month
-    if m <= 2:
-        return f"{yy - 1}.12"
-    if m <= 5:
-        return f"{yy}.3"
-    if m <= 8:
-        return f"{yy}.6"
-    if m <= 11:
-        return f"{yy}.9"
-    return f"{yy}.12"
+
+def current_shikiho_period(today: Optional[date] = None) -> str:
+    """暦日で発売済みの最新号を返す。公表日未登録の号は発売月の21日に切り替える。"""
+    today = today or date.today()
+    year = today.year
+    month = today.month // 3 * 3
+    release_day = _SHIKIHO_RELEASE_DAYS.get((year, month), _SHIKIHO_DEFAULT_RELEASE_DAY)
+    if today.month == month and today.day < release_day:
+        month -= 3
+    if month <= 0:
+        year -= 1
+        month = 12
+    return f"{year % 100:02d}.{month}"
 
 
 def _normalize_research_record_on_read(record: Dict[str, Any]) -> Dict[str, Any]:

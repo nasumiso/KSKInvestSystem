@@ -1,10 +1,23 @@
 """research_shelve.py のテスト (tmp_path で一時DBを作成)"""
 
 import os
+from datetime import date
 
 import pytest
 
 import research_shelve as rs
+
+
+@pytest.mark.parametrize("day, expected", [
+    (date(2026, 12, 1), "26.9"),
+    (date(2026, 12, 15), "26.9"),
+    (date(2026, 12, 16), "26.12"),
+    (date(2027, 1, 1), "26.12"),
+    (date(2027, 3, 20), "26.12"),
+    (date(2027, 3, 21), "27.3"),
+])
+def test_current_shikiho_period_switches_on_release_day(day, expected):
+    assert rs.current_shikiho_period(day) == expected
 
 
 @pytest.fixture
