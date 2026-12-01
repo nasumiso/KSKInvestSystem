@@ -294,6 +294,7 @@
 {# ===== ページ内目次 (issue #572 / U7)。結論 → 今の数字 → 自分の判断 → 出来事 → 履歴 → 資料の順 ===== #}
 <nav class="detail-toc" aria-label="銘柄詳細のページ内目次">
   <a href="#rating-section">台帳</a>
+  <a href="#weekly-chart-section">週足</a>
   {% if current_research %}<a href="#current-research-section">調査材料</a>{% endif %}
   <a href="#memo-section">メモ</a>
   {% if disclosures %}<a href="#disclosure-section">開示</a>{% endif %}
@@ -307,6 +308,16 @@
 
 {# ===== 評価台帳 (AI の評価、読むだけ。issue #572) ===== #}
 {% include "_rating_section.html" %}
+
+{# ===== 週足 (2年、issue #624)。チャート一覧と同じ断片を、ページを開いたあとに読み込む ===== #}
+<div class="weekly-chart-section" id="weekly-chart-section">
+  <h3>週足 (2年)</h3>
+  <div class="weekly-chart" id="detail-weekly-chart"></div>
+</div>
+<script src="{{ url_for('static', filename='weekly_chart.js') }}"></script>
+<script>
+  WeeklyChart.load(document.getElementById('detail-weekly-chart'), {{ record.code_s|tojson }});
+</script>
 
 {# ===== 1.5. 現在の調査材料 (issue #219) ===== #}
 {% if current_research %}
@@ -1229,7 +1240,7 @@
     {% else %}
     <p style="font-size:0.85em;color:#888;">取得済みの決算資料はありません。「株探から更新」で収集できます。</p>
     {% endif %}
-    <details id="ir-hp-section" style="margin-top:0.8em;"{% if ir_setsumei_hp_only is not none %} open{% endif %}>
+    <details id="ir-hp-section" data-no-remember style="margin-top:0.8em;"{% if ir_setsumei_hp_only is not none %} open{% endif %}>
       <summary>会社HPから探す (中計・有報・株探に無い説明資料)</summary>
       {% if ir_setsumei_hp_only is not none %}
       <div style="font-size:0.85em;margin:0.3em 0;padding:0.4em;border:1px solid #e0b060;border-radius:4px;background:#fff8ec;">

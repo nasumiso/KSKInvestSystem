@@ -456,6 +456,11 @@ def make_topix_db():
     db_dict = make_db_common(code_s)
     db = {}
     db["topix"] = db_dict
+    # 週足の RSライン の分母 (issue #624)。鮮度判定で実際に取るのは週1回。失敗しても市場DBの更新は続ける
+    try:
+        price.get_weekly_data_yfinance(price.TOPIX_WEEKLY_CODE)
+    except Exception as e:  # noqa: BLE001
+        log_warning("TOPIX連動ETFの週足取得に失敗: %s" % e)
     return db
 
 

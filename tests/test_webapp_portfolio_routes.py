@@ -1378,7 +1378,7 @@ class TestPortfolioCharts:
         # 株探は見出しのリンクだけ残し、iframe の切り取り表示はしない
         assert "kabutan.jp/stock/chart" in html
         assert "<iframe" not in html
-        assert "/portfolio/charts/weekly/" in html
+        assert "weekly_chart.js" in html  # 週足の断片は共通の JS が読む (issue #624)
 
     @pytest.mark.parametrize("code, status, text", [
         ("0000", 200, "週足のデータがありません"),  # キャッシュの無い銘柄も 200 で説明文

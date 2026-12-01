@@ -3859,8 +3859,13 @@ def build_price_rs_chart_full(
     height: int = 138,
     stock: Optional[Dict[str, Any]] = None,
     rs_rank_log: Optional[List] = None,
+    show_rs_line: bool = True,
 ) -> tuple:
     """詳細ページ用 20 週フルチャート SVG と tooltip を返す (週足 20 本ベース)。
+
+    show_rs_line=False (issue #624、詳細ページ): RSライン は2年の週足チャートに移したので、
+    RSライン の線・左軸の%・0%線・Blue Dot・凡例と tooltip の RSライン を出さず、
+    RSスコア（0〜100）履歴とポ/ブだけを描く。
 
     RSライン (対TOPIX) と RSスコア（0〜100）履歴 を 1 パネル・二重Y軸で重ねる:
       - 左Y軸 = RSライン (週足20週, 基準週=0% 起点の累積騰落率 %)
@@ -3877,7 +3882,9 @@ def build_price_rs_chart_full(
     末尾 1 本は Case A (両週足あり + 日足が両週足より新しい) のみ今週仮終値 (= 最新日足) になる。
     """
     price_asc_raw = _asc_series_from_log(price_log, _SPARK_LOOKBACK)
-    rs_asc_raw = _asc_series_from_log(rs_line, _SPARK_LOOKBACK)
+    rs_asc_raw = _asc_series_from_log(rs_line, _SPARK_LOOKBACK) if show_rs_line else []
+    if not show_rs_line:
+        has_blue_dot = False
 
     # RS履歴 (右軸) 用の有効点を先に整形 (昇順, None/0以下を除外)。
     rank_pts = _clean_rs_rank_points(rs_rank_log)
@@ -3888,9 +3895,12 @@ def build_price_rs_chart_full(
 
     # tooltip: RSライン乖離 + RSスコア（0〜100）現在値 (株価行は廃止)
     rank_now = rank_pts[-1][1] if rank_pts else None
-    tooltip = _build_chart_tooltip(
-        price_asc_raw, rs_asc_raw, has_blue_dot, unit_label="週",
-        rs_rank_now=rank_now, full_chart=True)
+    if show_rs_line:
+        tooltip = _build_chart_tooltip(
+            price_asc_raw, rs_asc_raw, has_blue_dot, unit_label="週",
+            rs_rank_now=rank_now, full_chart=True)
+    else:
+        tooltip = f"RSスコア（0〜100）: {int(round(rank_now))}" if rank_now is not None else ""
 
     # 週足軸 (X) は price_log (週足台帳) の日付列で決まる。RSライン有無に関わらず
     # price_asc を週バー本数の土台にする (RS履歴の実日付→週足X マッピングに必要)。
@@ -3996,12 +4006,13 @@ def build_price_rs_chart_full(
             f'stroke="#e0e0e0" stroke-width="0.5"/>'
         )
 
-    # 0% 基準線 (水平、薄い破線)
-    y_zero = _y_for(0.0)
-    parts.append(
-        f'<line x1="{pad_x:.1f}" y1="{y_zero:.1f}" x2="{x_today:.1f}" y2="{y_zero:.1f}" '
-        f'stroke="#ccc" stroke-width="0.5" stroke-dasharray="1,2"/>'
-    )
+    # 0% 基準線 (水平、薄い破線)。RSライン を出さないときは要らない
+    if show_rs_line:
+        y_zero = _y_for(0.0)
+        parts.append(
+            f'<line x1="{pad_x:.1f}" y1="{y_zero:.1f}" x2="{x_today:.1f}" y2="{y_zero:.1f}" '
+            f'stroke="#ccc" stroke-width="0.5" stroke-dasharray="1,2"/>'
+        )
 
     # 日付ラベル (price_log の日付を参照)
     # 基準週揃え後の表示窓は price_log[:n]
@@ -4028,14 +4039,15 @@ def build_price_rs_chart_full(
 
     # 左Y軸ラベル (RSライン %, 灰色)
     label_x = pad_left - 2
-    parts.append(
-        f'<text x="{label_x}" y="{chart_top + 3:.1f}" font-size="8" '
-        f'fill="#666" text-anchor="end">{_format_pct_axis(y_max)}</text>'
-    )
-    parts.append(
-        f'<text x="{label_x}" y="{chart_top + chart_h - 1:.1f}" font-size="8" '
-        f'fill="#666" text-anchor="end">{_format_pct_axis(y_min)}</text>'
-    )
+    if show_rs_line:
+        parts.append(
+            f'<text x="{label_x}" y="{chart_top + 3:.1f}" font-size="8" '
+            f'fill="#666" text-anchor="end">{_format_pct_axis(y_max)}</text>'
+        )
+        parts.append(
+            f'<text x="{label_x}" y="{chart_top + chart_h - 1:.1f}" font-size="8" '
+            f'fill="#666" text-anchor="end">{_format_pct_axis(y_min)}</text>'
+        )
 
     _recent_pts = _SPARK_RECENT + 1
 
@@ -4145,10 +4157,12 @@ def build_price_rs_chart_full(
         )
 
     # 凡例は非操作グループと透明hover面の後に置き、尺度の説明へ届くようにする。
+    rs_line_legend = (
+        '<tspan fill="#1976d2" font-style="italic"><title>RSライン（対TOPIX）。基準週からの変化率（%）、左軸</title>┄ RSライン（左軸%）</tspan>'
+        '<tspan dx="6"' if show_rs_line else '<tspan')
     parts.append(
         '<text x="' + str(pad_x) + '" y="10" font-size="9" fill="#666">'
-        '<tspan fill="#1976d2" font-style="italic"><title>RSライン（対TOPIX）。基準週からの変化率（%）、左軸</title>┄ RSライン（左軸%）</tspan>'
-        '<tspan dx="6" fill="' + _RS_RANK_COLOR + '"><title>RSスコア（0〜100）、右軸</title>━ RSスコア（右軸）</tspan>'
+        + rs_line_legend + ' fill="' + _RS_RANK_COLOR + '"><title>RSスコア（0〜100）、右軸</title>━ RSスコア（右軸）</tspan>'
         '</text>'
     )
 
@@ -4194,10 +4208,12 @@ def build_stock_chart_payload(
             except Exception:  # noqa: BLE001
                 rs_line = []
         rs_rank_log = (stock or {}).get("rs_rank_log") or []
+        # RSライン は銘柄詳細の2年の週足に重ねるので、右上には出さない (issue #624)
         svg, tooltip = build_price_rs_chart_full(
             price_log, rs_line, has_blue_dot,
             stock=stock,
             rs_rank_log=rs_rank_log,
+            show_rs_line=False,
         )
     else:
         price_log = (stock or {}).get("price_log") or []
