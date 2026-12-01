@@ -110,7 +110,8 @@ def parse_rakuten_orders(rows: List[List[str]]) -> Dict[str, Any]:
         order = by_no.get(order_no)
         if order is None:
             limit = _LIMIT_RE.search(condition)
-            expiry = _EXPIRY_RE.search(condition)
+            # 期限は条件の「期間指定」、無ければ注文期限の列 (本日中・今週中の注文はこちらに日付が入る)
+            expiry = _EXPIRY_RE.search(condition) or _EXPIRY_RE.search(get(row, "注文期限") if "注文期限" in col else "")
             qty = _num(row[qty_col]) if qty_col is not None and qty_col < len(row) else None
             done = _num(row[done_col]) if done_col is not None and done_col < len(row) else 0
             order = by_no[order_no] = {
@@ -238,6 +239,8 @@ def build_coverage(holdings: List[Dict[str, Any]], strategies: Dict[str, Optiona
     """
     rules = {t.get("name"): t.get("exit_rule") for t in trade_ideas if t.get("name")}
     orders = (snapshot or {}).get("orders") or []
+    # 期限の分からない注文は、取得した日だけ有効とみなす (翌日以降に突き合わせ直したとき失効を見逃さない)
+    fetched_day = ((snapshot or {}).get("fetched_at") or "")[:10] or today
     expiring_by = (datetime.date.fromisoformat(today)
                    + datetime.timedelta(days=EXPIRING_DAYS)).isoformat()
 
@@ -269,7 +272,7 @@ def build_coverage(holdings: List[Dict[str, Any]], strategies: Dict[str, Optiona
                 == (code_s, broker, acc, kind)]
         # 取り込んだ後の日に突き合わせ直すと、その間に期限が切れた注文が残っている。無効と同じに扱う
         active = [o for o in mine if o["active"] and o["remaining_qty"] > 0
-                  and not (o["expiry"] and o["expiry"] < today)]
+                  and (o["expiry"] or fetched_day) >= today]
         protected = sum(o["remaining_qty"] for o in active)
         if broker != "楽天" or snapshot is None:
             status = "unconfirmed"

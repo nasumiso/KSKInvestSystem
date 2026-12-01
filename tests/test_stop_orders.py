@@ -36,6 +36,10 @@ COND = "市場価格が3,190円以下なら指値3,180円で執行(期間指定2
     ([_row("3", "待機中", "6890", "市場価格が5,000円以下なら成行で執行(期間指定2026/12/28)",
            trade="現物", side="売付", account="NISA成長投資枠", qty="200", done="50")],
      [{"limit": None, "kind": "現物", "account_class": "NISA", "remaining_qty": 150}]),
+    # 条件に日付が無ければ注文期限の列から
+    ([_row("6", "待機中", "1234", "市場価格が900円以下なら成行で執行")[:8] + ["2026/12/04"]
+      + _row("6", "待機中", "1234", "市場価格が900円以下なら成行で執行")[9:]],
+     [{"expiry": "2026-12-04"}]),
     # 逆指値でない注文・買いの逆指値は拾わない
     ([_row("4", "-", "6264", "-", method="通常注文"),
       _row("5", "待機中", "6264", COND, trade="信用新規", side="買建")], []),
@@ -78,11 +82,12 @@ def test_玉ごとの判定とカバー率():
         {"code_s": "1009", "broker": "楽天", "account": "特定", "kind": "信用売建", "qty": 100, "price": 1000.0},
     ]
     strategies = {"1006": "中期", "1007": "夢枠"}
-    snapshot = {"fetched_at": "2026-12-01T17:00:00", "orders": [
+    snapshot = {"fetched_at": "2026-11-30T17:00:00", "orders": [
         _order("1001", 100, expiry="2026-12-05"),
         _order("1002", 100),
         _order("1003", 100, active=False),
         _order("1004", 100, expiry="2026-11-30"),  # 取り込んだ後に期限が切れた
+        _order("1010", 100, expiry=None),  # 期限が分からない注文は取得した日 (11/30) だけ有効
         _order("1006", 100, kind="現物"),
         _order("1005", 100),  # 楽天の注文では SBI の建玉を守れない
     ]}
@@ -91,7 +96,7 @@ def test_玉ごとの判定とカバー率():
     status = {(i["code_s"], i["broker"]): i["status"] for i in r["items"]}
     assert status == {("1001", "楽天"): "covered", ("1002", "楽天"): "short",
                       ("1003", "楽天"): "inactive_only", ("1004", "楽天"): "inactive_only",
-                      ("1005", "SBI"): "unconfirmed", ("1010", "楽天"): "missing", ("1006", "楽天"): "missing"}
+                      ("1005", "SBI"): "unconfirmed", ("1010", "楽天"): "inactive_only", ("1006", "楽天"): "missing"}
     assert [x["code_s"] for x in r["excluded"]] == ["1007"]
     assert [x["code_s"] for x in r["strategy_unknown"]] == ["1008"]
     # 対象 80万のうち守られているのは 1001 の10万 + 1002 の半分の10万。未確認の10万も分母に入る
