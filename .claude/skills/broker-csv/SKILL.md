@@ -22,11 +22,11 @@ disable-model-invocation: true
 
 ## 1. 楽天
 
-1. 新しいタブで `https://www.rakuten-sec.co.jp/` を開き、ユーザーにログインを頼む
+1. 新しいタブで `https://www.rakuten-sec.co.jp/` を開き、ユーザーにログインを頼む。返事は待たず、5秒ごとにタブの URL を見て (`tabs_context_mcp`)、`member.rakuten-sec.co.jp/app/home.do` に変わったら先へ進む。2分たっても変わらなければユーザーに声をかける
 2. **作業が終わるまで楽天のタブを閉じない**。楽天はセッションを URL (BV_SessionID) で持つので、閉じると切れてログインし直しになる。WebApp など他のページは別タブで開く
 3. ホームの「保有商品一覧」→「すべて」タブの「CSVで保存」→ `assetbalance(all)_YYYYMMDD_HHMMSS.csv`
 4. 上のメニューの「信用建玉一覧」→「CSV保存」→ `marginbalance(JP)_YYYYMMDD_HHMMSS.csv`
-5. 取引履歴 (国内株式) を開き、期間を「1ヶ月」(select の値 `1M`) にして「CSV形式で保存」→ `tradehistory(JP)_YYYYMMDD.csv`。重複は取り込み側で落ちるので、期間が前回と重なってよい。口座管理のサブメニュー「取引履歴」から入れる。「CSV形式で保存」は `find` で見つからないことがあるので、スクリーンショットで位置を見てクリックする
+5. 取引履歴 (国内株式) を開き、期間を「1ヶ月」(`select[name=termCd]` を `1M`。javascript_tool で値を入れて change を送れば足りる) にして「CSV形式で保存」→ `tradehistory(JP)_YYYYMMDD.csv`。重複は取り込み側で落ちるので、期間が前回と重なってよい。口座管理のサブメニュー「取引履歴」から入れる。「CSV形式で保存」は `find` で見つからないことがあるので、スクリーンショットで位置を見てクリックする
 
 6. 注文照会: 上のメニューの「国内株式」→「現物‐注文照会」(注文照会・訂正・取消の画面)。**注文種類の初期値は「現物のみ」**なので、`select[name=orderClass]` を `A` (すべて) にして「表示する」を押し、件数 (「N件中」) が増えたのを見てから「CSVで保存」→ `stockorder(JP)_YYYYMMDD.csv`。表示期間は「当日」でよい (繰越中の逆指値も出る)。同じ日の2回目は `stockorder(JP)_YYYYMMDD (1).csv` の名前で落ちる (取り込みは新しい方を選ぶ)。訂正・取消は押さない。逆指値の突き合わせ (§3.5) に使う
 
@@ -58,8 +58,10 @@ SBI の CSV は名前で中身が分からないので、`iconv -f SHIFT_JIS -t 
 保有の差分プレビューで止めた後 (反映を押す前でよい。未反映の保有 CSV を直接読む) に、開発機から回す。
 
 ```bash
-deploy/macmini.sh run python stop_orders.py check --import
+deploy/macmini.sh run python stop_orders.py check --import 2>&1 | sed -n '/^# 逆指値/,$p'
 ```
+
+(`shelveDB open/close` のログが大量に出るので、報告の見出しから後ろだけ切り出す)
 
 `--import` は注文照会の CSV を、その時点の `stop_orders.py` で読んで `latest.json` に保存する。読み方を直したら `--import` で取り込み直す (`--import` なしは前回読んだ結果を使う)。そのため Downloads の注文照会 CSV は、報告を確かめるまで片付けない。
 
