@@ -215,7 +215,7 @@ def _shikiho_item(today: date) -> Optional[Dict[str, str]]:
         return None
     counts = "・".join(f"{STATUS_VALUE_TO_LABEL[s]} {n}銘柄" for s, n in missing)
     # 入力ページの絞り込みは単一選択なので、優先度の高いステータスへ飛ばす
-    url = f"/portfolio/shikiho?status={STATUS_VALUE_TO_QUERY[missing[0][0]]}"
+    url = f"/portfolio/shikiho?status={STATUS_VALUE_TO_QUERY[missing[0][0]]}&todo=1"
     return _item(f"四季報 {period} が未入力: {counts}", url, "入力する")
 
 
