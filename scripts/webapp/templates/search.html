@@ -85,9 +85,26 @@
 <section id="action-queue" style="margin-top:1.5em;padding:0.8em 1em;border:1px solid #e1e5ea;border-radius:6px;">
   <h3 style="margin:0 0 0.4em 0;font-size:1em;">今日のアクション</h3>
   {% if action_queue %}
+  {% macro action_popup(label, details) -%}
+  <span data-tap-explain title="{{ details }}" style="text-decoration:underline dotted;cursor:help;">{{ label }}</span>
+  {%- endmacro %}
   <ul style="margin:0;padding-left:1.2em;">
     {% for item in action_queue %}
-    <li style="margin:0.2em 0;">{% if item.popup %}{% set head, label, tail = item.text.partition(item.popup_label) %}{{ head }}<span data-tap-explain title="{{ item.popup }}" style="text-decoration:underline dotted;cursor:help;">{{ label }}</span>{{ tail }}{% else %}{{ item.text }}{% endif %}{% if item.url %} → <a href="{{ item.url }}">{{ item.link_label }}</a>{% endif %}</li>
+    <li style="margin:0.2em 0;">
+      {%- if item.stock_entries -%}
+        {{ item.stock_prefix }}
+        {%- for code_s, name, suffix in item.stock_entries -%}
+          {% if not loop.first %}・{% endif %}<a href="{{ url_for('detail.stock_detail', code_s=code_s) }}">{{ name }}</a>{{ suffix }}
+        {%- endfor -%}
+        {% if item.popup %} {{ action_popup(item.popup_label, item.popup) }}{% endif %}
+      {%- elif item.popup -%}
+        {% set head, label, tail = item.text.partition(item.popup_label) -%}
+        {{ head }}{{ action_popup(label, item.popup) }}{{ tail }}
+      {%- else -%}
+        {{ item.text }}
+      {%- endif -%}
+      {% if item.url %} → <a href="{{ item.url }}">{{ item.link_label }}</a>{% endif -%}
+    </li>
     {% endfor %}
   </ul>
   {% else %}
