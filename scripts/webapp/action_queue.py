@@ -16,6 +16,7 @@ import numpy as np
 import portfolio_shelve as ps
 import research_shelve
 import stage_llm
+from exit_line import is_valid_ma_recovery
 from ks_util import get_price_day, log_warning
 from webapp.helpers import (
     _bulk_get_stock_data,
@@ -465,7 +466,7 @@ def recent_ma_recovery(record: Dict[str, Any], rule: Any, state: Any,
             or not isinstance(state, dict)
             or not str(state.get("cycle_id", "")).endswith(f"|{strategy}|{ps.exit_rule_id(rule)}")):
         return None
-    recoveries = [x for x in state.get("recoveries") or [] if isinstance(x, dict) and x.get("date")]
+    recoveries = [x for x in state.get("recoveries") or [] if is_valid_ma_recovery(x)]
     if not recoveries:
         return None
     last = max(recoveries, key=lambda x: str(x["date"]))

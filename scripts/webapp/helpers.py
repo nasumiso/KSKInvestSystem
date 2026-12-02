@@ -2343,7 +2343,7 @@ def _evaluate_hold_exit(rec: Dict[str, Any], stock: Dict[str, Any], ps: Any,
     (銘柄ごとに読むと銘柄数だけ DB を開き直す)。
     2準 は保有中の防の記録が残っている銘柄だけを、損切りラインなし (MA だけ) で判定する (issue #526)。
     """
-    from exit_line import evaluate_exit_signal, exit_line_values
+    from exit_line import evaluate_exit_signal, exit_line_values, is_valid_ma_recovery
 
     code_s = rec.get("code_s", "")
     position = exit_positions.get(code_s)
@@ -2387,11 +2387,10 @@ def _evaluate_hold_exit(rec: Dict[str, Any], stock: Dict[str, Any], ps: Any,
         ps.record_exit_alert_event(code_s, cycle_id, signal)
     if signal and signal["level"] == "防歴":
         values = exit_line_values(exit_rule, stock, position)
-        if values.get("ma_value") and _has_unrecovered_ma_break(state, values["ma_label"]):
-            ps.record_exit_recovery(code_s, cycle_id, {
-                "date": signal["date"], "close": signal["close"],
-                "ma_label": values["ma_label"], "ma_value": values["ma_value"],
-            })
+        recovery = {"date": signal["date"], "close": signal["close"],
+                    "ma_label": values["ma_label"], "ma_value": values["ma_value"]}
+        if is_valid_ma_recovery(recovery) and _has_unrecovered_ma_break(state, values["ma_label"]):
+            ps.record_exit_recovery(code_s, cycle_id, recovery)
     return {"signal": signal, "position": position, "exit_rule": exit_rule, "state": state}
 
 
@@ -2400,10 +2399,12 @@ def _has_unrecovered_ma_break(state: Dict[str, Any], ma_label: str) -> bool:
 
     損切りライン割れだけの防は数えない (MA の上に戻っても「回復」ではないため)。
     """
+    from exit_line import is_valid_ma_recovery
+
     if not ma_label:
         return False
     last = max((str(r.get("date")) for r in state.get("recoveries") or []
-                if isinstance(r, dict) and r.get("date")), default="")
+                if is_valid_ma_recovery(r)), default="")
     return any(
         str(e.get("date") or "") > last and f"{ma_label}割れ確定" in (e.get("reasons") or [])
         for e in state.get("events") or [] if isinstance(e, dict)

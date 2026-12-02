@@ -3408,9 +3408,13 @@ def record_exit_recovery(code_s: str, cycle_id: str, recovery: Dict[str, Any], *
     events (防の日) とは別の recoveries に持つ。events の先頭・末尾を初点灯・最新の防として
     読む箇所があるため混ぜない。cycle_id が今の記録と違えば何もしない。
     """
+    from exit_line import is_valid_ma_recovery
+
     normalized = normalize_code_s(code_s)
     if not isinstance(recovery, dict) or not recovery.get("date"):
         raise ValueError("recovery.date is required")
+    if not is_valid_ma_recovery(recovery):
+        return
     path = _resolve_db_path(db_path)
     with _flock(db_path):
         with ShelveDB(path) as db:
@@ -3419,8 +3423,10 @@ def record_exit_recovery(code_s: str, cycle_id: str, recovery: Dict[str, Any], *
             if not isinstance(current, dict) or current.get("cycle_id") != cycle_id:
                 return
             recoveries = list(current.get("recoveries") or [])
-            if any(r.get("date") == recovery["date"] for r in recoveries if isinstance(r, dict)):
+            if any(r["date"] == recovery["date"] for r in recoveries if is_valid_ma_recovery(r)):
                 return
+            # 同日の旧い誤記録は、正しい回復が確認できたときに置き換える。
+            recoveries = [r for r in recoveries if not isinstance(r, dict) or r.get("date") != recovery["date"]]
             recoveries.append(dict(recovery))
             current["recoveries"] = recoveries
             db[key] = current

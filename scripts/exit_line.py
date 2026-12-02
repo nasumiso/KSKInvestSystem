@@ -1,6 +1,19 @@
 """出口ラインの純粋計算ロジック (issue #386)。"""
 
+from math import isfinite
 from typing import Any, Callable, Dict, List, Optional
+
+
+def is_valid_ma_recovery(recovery: Any) -> bool:
+    """日付と価格が揃い、終値が正の MA を上回る回復記録か判定する。"""
+    if not isinstance(recovery, dict) or not recovery.get("date"):
+        return False
+    close, ma = recovery.get("close"), recovery.get("ma_value")
+    return (
+        isinstance(close, (int, float)) and isinstance(ma, (int, float))
+        and not isinstance(close, bool) and not isinstance(ma, bool)
+        and isfinite(close) and isfinite(ma) and close > ma > 0
+    )
 
 
 def calc_sma_at(closes: List[float], window: int, index: int = 0) -> Optional[float]:
