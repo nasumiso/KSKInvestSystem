@@ -397,7 +397,7 @@
 <div style="margin:0 0 0.7em 0;padding:0.55em 0.7em 0.6em;border:1px solid #e0e0e0;border-radius:5px;background:#fafafa;">
   {%- set lower_man = (ex.area_lower / 10000)|round|int %}{% set upper_man = (ex.area_upper / 10000)|round|int %}{% set total_man = (ex.total_value / 10000)|round|int %}
   <div style="display:flex;align-items:baseline;gap:0.8em;flex-wrap:wrap;margin:0 0 0.15em;font-size:0.8em;color:#555;">
-    <span>運用総額 <b style="font-size:1.15em;color:#333;">{{ '{:,}'.format(hold_summary.total_man) }}</b>万{% if active_gyoutai_theme %}<span style="font-size:0.9em;color:#888;margin-left:0.4em;">(保有全体)</span>{% endif %}</span>
+    <span data-tap-explain style="cursor:help;" title="残高CSVに基づく運用総額（ETF込み）。保有一覧の合計（ETFを除く）は {{ '{:,}'.format(hold_summary.total_man) }}万円">運用総額 <b style="font-size:1.15em;color:#333;">{{ '{:,}'.format(total_man) }}</b>万{% if active_gyoutai_theme %}<span style="font-size:0.9em;color:#888;margin-left:0.4em;">(保有全体)</span>{% endif %}</span>
     <span title="適正エリア: {{ ex.week_label }} {{ '%.1f'|format(ex.week_target) }}倍 × 自己資本 の ±5% (増減は信用建玉で行う前提)。残高CSVの運用総額 {{ '{:,}'.format(total_man) }}万で判定{% if ex.floor_capped %}
 多め側の端は、全保有が一律に 20% 下がっても追証にならない量で頭打ち{% endif %}">適正 <b style="color:#333;">{{ '{:,}'.format(lower_man) }}〜{{ '{:,}'.format(upper_man) }}</b>万{% if ex.floor_capped %}<span style="color:#c62828;">*</span>{% endif %}</span>
     {%- if ex.position == 'within' %}<b style="color:#2e7d32;" title="適正エリア内">✓ 適正</b>

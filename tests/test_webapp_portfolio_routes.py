@@ -1542,11 +1542,16 @@ class TestMarginBaseline:
         monkeypatch.setattr(exposure_guide, "read_credit_daily_estimate",
                             lambda: {"date": "2026-11-25", "est_rate": -21.78})
         from webapp.routes import portfolio as portfolio_routes
+        monkeypatch.setattr(portfolio_routes, "summarize_hold_positions", lambda: {
+            "total_value": 80_000, "category_values": {"グロース": 80_000},
+        })
         monkeypatch.setattr(portfolio_routes, "_reduce_candidates", lambda: [
             {"code_s": c, "name": "銘柄" + c, "reasons": [], "rs": 10} for c in ("1001", "1002", "1003", "1004", "1005")])
         client.post("/portfolio/margin-baseline", data={"rate_rakuten": "40"})
 
         html = client.get("/portfolio?status=hold").data.decode()
+        assert re.search(r'<span data-tap-explain[^>]*保有一覧の合計（ETFを除く）は 8万円">'
+                         r'運用総額 <b[^>]*>10</b>万', html)
         # 建玉 10万・保証金 4万 → 自己資本 4万、いま 2.5倍。反映初日は下落率 0 で張れる量 2.0倍、
         # 初回の目標は いまの倍率以下の段 (2.0) を張れる量で頭打ち → 8万 ±5% で超過
         # 目標と向かう先の段だけを出し、理由と式はツールチップに置く。目標 2.0 はふだんの 1.2 へ下げる途中
