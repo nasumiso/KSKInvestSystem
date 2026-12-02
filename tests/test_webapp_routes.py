@@ -146,6 +146,24 @@ class TestSearchRoute:
         for text in not_expected:
             assert text not in html
 
+    def test_index_action_queue_stock_links(self, client, monkeypatch):
+        from webapp.action_queue import _stock_item
+
+        item = _stock_item(
+            "ブレイク点灯: 保有 ",
+            [("3496", "アズーム", " (ブ+)"), ("215A", "同名&銘柄", " (週ブ)"),
+             ("216A", "同名&銘柄", " (ブ)"), ("217A", "集約銘柄", " (ブ)")],
+            "/portfolio/charts", "チャート一覧で見る",
+        )
+        monkeypatch.setattr("webapp.routes.search.build_action_queue", lambda: [item])
+
+        html = client.get("/").data.decode()
+        assert '保有 <a href="/stock/3496">アズーム</a> (ブ+)・' in html
+        assert '<a href="/stock/215A">同名&amp;銘柄</a> (週ブ)・' in html
+        assert '<a href="/stock/216A">同名&amp;銘柄</a> (ブ) <span' in html
+        assert 'title="217A 集約銘柄"' in html
+        assert '他1銘柄</span> → <a href="/portfolio/charts">チャート一覧で見る</a>' in html
+
     @pytest.mark.parametrize("md, url, expected, not_expected", [
         ("## 更新ルール\n\n## 1. 損切りはセット\n本文\n## 7. 弱いものから切れ *(2026-10 新設)*\n## 卒業・移管した教訓\n",
          "/", ['<li value="1"', "損切りはセット", "弱いものから切れ</li>", "全文 (実例・状態)"],

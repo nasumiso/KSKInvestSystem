@@ -130,19 +130,11 @@ def _busdays_since(start: date, today: date) -> int:
     return int(np.busday_count(start, today))
 
 
-def _names(entries: List[str]) -> str:
-    """銘柄の表示を並べる。上限を超えた分は「他N銘柄」にまとめる。"""
-    text = "・".join(entries[:KESSAN_NAME_LIMIT])
-    if len(entries) > KESSAN_NAME_LIMIT:
-        text += f" 他{len(entries) - KESSAN_NAME_LIMIT}銘柄"
-    return text
-
-
 def _item(text: str, url: str, link_label: str) -> Dict[str, str]:
     return {"text": text, "url": url, "link_label": link_label}
 
 
-def _with_popup(item: Dict[str, str], label: str, entries: List[str]) -> Dict[str, str]:
+def _with_popup(item: Dict[str, Any], label: str, entries: List[str]) -> Dict[str, Any]:
     """text 中の label (「N銘柄」「他N銘柄」) に、まとめた銘柄の「コード 銘柄名」をポップアップで重ねる。"""
     if entries:
         lines = entries[:POPUP_NAME_LIMIT]
@@ -152,10 +144,18 @@ def _with_popup(item: Dict[str, str], label: str, entries: List[str]) -> Dict[st
     return item
 
 
-def _hidden_popup(item: Dict[str, str], entries: List[str]) -> Dict[str, str]:
-    """_names で「他N銘柄」にまとめた分をポップアップにする。"""
-    hidden = entries[KESSAN_NAME_LIMIT:]
-    return _with_popup(item, f"他{len(hidden)}銘柄", hidden)
+def _stock_item(prefix: str, entries: List[tuple[str, str, str]], url: str,
+                link_label: str, popup_entries: Optional[List[str]] = None) -> Dict[str, Any]:
+    """本文に出す銘柄名とコードを渡し、上限を超えた分はポップアップにまとめる。"""
+    visible = entries[:KESSAN_NAME_LIMIT]
+    text = prefix + "・".join(name + suffix for _, name, suffix in visible)
+    hidden = (popup_entries or [f"{code_s} {name}" for code_s, name, _ in entries])[KESSAN_NAME_LIMIT:]
+    label = f"他{len(hidden)}銘柄"
+    if hidden:
+        text += f" {label}"
+    item = _item(text, url, link_label)
+    item.update(stock_prefix=prefix, stock_entries=visible)
+    return _with_popup(item, label, hidden)
 
 
 def _balance_csv_item(today: date) -> Optional[Dict[str, str]]:
@@ -250,7 +250,7 @@ def _fng_fear_item(today: date) -> Optional[Dict[str, str]]:
                  " (買い向かうのは信用の合図が出てから)", "/portfolio?status=hold", "保有銘柄を見る")
 
 
-def _rating_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, str]]:
+def _rating_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, Any]]:
     """評価台帳と保有ステータスのずれ・上限超過と、更新待ちを各1行にまとめる (#542)。
 
     Status はここでは変えない。変えるのは判断なので、人が台帳を更新する。
@@ -324,10 +324,9 @@ def _rating_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str
     if recent:
         # 決算直後は分析し忘れに気づけるよう銘柄名を本文に出す。過ぎたら下の「更新待ち」に移る
         recent.sort()
-        items.append(_hidden_popup(
-            _item("決算後の台帳更新: " + _names([f"{name} ({_md(day)})" for day, _, name in recent]),
-                  "/stock-ratings", "台帳を見る"),
-            [f"{code_s} {name}" for _, code_s, name in recent],
+        items.append(_stock_item(
+            "決算後の台帳更新: ", [(code_s, name, f" ({_md(day)})") for day, code_s, name in recent],
+            "/stock-ratings", "台帳を見る",
         ))
     if recent_watch:
         # Watch は件数が多くなりうるので件数だけ出し、銘柄はポップアップにする
@@ -399,7 +398,7 @@ def _with_line_price(reason: str, signal: Dict[str, Any]) -> str:
     return f"{reason} {price:,.0f}円" if isinstance(price, (int, float)) else reason
 
 
-def _exit_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, str]]:
+def _exit_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, Any]]:
     """保有で出口ライン「防」が今の保有サイクルで初めて点いてから3営業日の銘柄を、1銘柄1行で出す。
 
     点きっぱなしの銘柄 (持ち続けると決めたもの) で毎日埋まらないよう、初点灯からの日数で切る。
@@ -423,11 +422,15 @@ def _exit_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, 
         if busdays >= SIGNAL_SHOW_BUSDAYS:
             stale.append((first_day, code_s, f"{code_s} {mat.name(code_s)} {reasons} ({_md(first_day)}〜)"))
             continue
-        text = f"出口ライン: {code_s} {mat.name(code_s)} {reasons} ({_md(first_day)}〜)"
+        suffix = f" {reasons} ({_md(first_day)}〜)"
         if strategies.get(code_s):
-            text += f" 戦略 {strategies[code_s]}"
-        rows.append((first_day, code_s, text))
-    items = [_item(text, "/portfolio?status=hold", "手仕舞い") for _, _, text in sorted(rows)]
+            suffix += f" 戦略 {strategies[code_s]}"
+        rows.append((first_day, code_s, suffix))
+    items = [
+        _stock_item(f"出口ライン: {code_s} ", [(code_s, mat.name(code_s), suffix)],
+                    "/portfolio?status=hold", "手仕舞い")
+        for _, code_s, suffix in sorted(rows)
+    ]
     if stale:
         stale.sort()  # 初点灯の古い順 (長く持ち続けている銘柄が先)
         items.append(_with_popup(_item(
@@ -458,7 +461,7 @@ def recent_ma_recovery(record: Dict[str, Any], rule: Any, state: Any,
     return last if 0 <= _busdays_since(day, today) < SIGNAL_SHOW_BUSDAYS else None
 
 
-def _recovery_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, str]]:
+def _recovery_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, Any]]:
     """「防」のあと MA の上に戻った保有・準保有を、戻った日から3営業日、ステータスごとに1行で出す (issue #526)。
 
     判定と記録は日次バッチ (webapp.helpers.record_hold_exit_alerts) が行い、ここでは読むだけ。
@@ -480,7 +483,7 @@ def _recovery_items(today: date, mat: Optional[_Material] = None) -> List[Dict[s
         line = strategy + (last.get("ma_label") or "MA")
         if isinstance(last.get("ma_value"), (int, float)):
             line += f" {last['ma_value']:,.0f}円"
-        found.setdefault(status, []).append((day, code_s, f"{mat.name(code_s)} ({line}・{_md(day)})"))
+        found.setdefault(status, []).append((day, code_s, f" ({line}・{_md(day)})"))
     items = []
     for status, label, action in (("1保", "防のあと回復", "チャート一覧で見る"),
                                   ("2準", "MA回復", "チャート一覧で入り直しを検討")):
@@ -488,14 +491,15 @@ def _recovery_items(today: date, mat: Optional[_Material] = None) -> List[Dict[s
         if not hits:
             continue
         order = [c for _, c, _ in hits]
-        items.append(_hidden_popup(_item(
-            f"{label}: {STATUS_VALUE_TO_LABEL[status]} {_names([text for _, _, text in hits])}",
+        items.append(_stock_item(
+            f"{label}: {STATUS_VALUE_TO_LABEL[status]} ",
+            [(c, mat.name(c), suffix) for _, c, suffix in hits],
             _charts_url(STATUS_VALUE_TO_QUERY[status], order), action,
-        ), [f"{c} {mat.name(c)}" for c in order]))
+        ))
     return items
 
 
-def _breakout_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, str]]:
+def _breakout_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, Any]]:
     """ブ・週ブが出てから3営業日の銘柄を、保有・準保有は銘柄名で、監視は件数で各1行にまとめる。"""
     from make_stock_db import extract_signals  # 遅延 import (webapp 起動時に読まない)
 
@@ -529,11 +533,12 @@ def _breakout_items(today: date, mat: Optional[_Material] = None) -> List[Dict[s
         if not hits:
             continue
         order = ordered(hits)
-        names = _names([f"{mat.name(c)} ({kinds_label(hits[c]['kinds'])})" for c in order])
-        items.append(_hidden_popup(_item(
-            f"ブレイク点灯: {STATUS_VALUE_TO_LABEL[status]} {names}",
+        entries = [(c, mat.name(c), f" ({kinds_label(hits[c]['kinds'])})") for c in order]
+        items.append(_stock_item(
+            f"ブレイク点灯: {STATUS_VALUE_TO_LABEL[status]} ", entries,
             _charts_url(STATUS_VALUE_TO_QUERY[status], order), f"チャート一覧で{action}",
-        ), [f"{c} {mat.name(c)} ({kinds_label(hits[c]['kinds'])})" for c in order]))
+            [f"{c} {name}{suffix}" for c, name, suffix in entries],
+        ))
     watch = found.get("3監")
     if watch:
         counts = "・".join(
@@ -603,7 +608,7 @@ def _stage_item(today: date, mat: Optional[_Material] = None) -> Optional[Dict[s
     )
 
 
-def _kessan_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, str]]:
+def _kessan_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, Any]]:
     """決算が近い銘柄を、保有・準保有・監視の各1行にまとめる。
 
     保有・準保有は事前見通しが未記入の銘柄だけを数え、書くと消える。
@@ -633,10 +638,9 @@ def _kessan_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str
     items = []
     hold = pending("1保")
     if hold:
-        names = _names([f"{name or code_s} ({_md(day)})" for day, code_s, name in hold])
-        items.append(_hidden_popup(
-            _item(f"決算が近い: 保有 {names}", "/disclosure", "決算・開示で見通しを書く"),
-            [f"{code_s} {name or code_s}" for _, code_s, name in hold],
+        items.append(_stock_item(
+            "決算が近い: 保有 ", [(c, name or c, f" ({_md(day)})") for day, c, name in hold],
+            "/disclosure", "決算・開示で見通しを書く",
         ))
     semi = pending("2準")
     if semi:
@@ -672,7 +676,7 @@ _DETECTORS: List = [
 ]
 
 
-def build_action_queue(today: Optional[date] = None) -> List[Dict[str, str]]:
+def build_action_queue(today: Optional[date] = None) -> List[Dict[str, Any]]:
     """トップページに出す項目を返す。各要素は {"text", "url", "link_label"}。
 
     1項目の検知が失敗しても他は出す。失敗した項目は「判定できませんでした」の行にする
