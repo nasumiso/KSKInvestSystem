@@ -134,28 +134,29 @@ def _item(text: str, url: str, link_label: str) -> Dict[str, str]:
     return {"text": text, "url": url, "link_label": link_label}
 
 
-def _with_popup(item: Dict[str, Any], label: str, entries: List[str]) -> Dict[str, Any]:
+def _with_popup(item: Dict[str, Any], label: str, entries: List[str], unit: str = "銘柄") -> Dict[str, Any]:
     """text 中の label (「N銘柄」「他N銘柄」) に、まとめた銘柄の「コード 銘柄名」をポップアップで重ねる。"""
     if entries:
         lines = entries[:POPUP_NAME_LIMIT]
         if len(entries) > POPUP_NAME_LIMIT:
-            lines.append(f"他{len(entries) - POPUP_NAME_LIMIT}銘柄")
+            lines.append(f"他{len(entries) - POPUP_NAME_LIMIT}{unit}")
         item["popup_label"], item["popup"] = label, "\n".join(lines)
     return item
 
 
 def _stock_item(prefix: str, entries: List[tuple[str, str, str]], url: str,
-                link_label: str, popup_entries: Optional[List[str]] = None) -> Dict[str, Any]:
+                link_label: str, popup_entries: Optional[List[str]] = None, *,
+                unit: str = "銘柄") -> Dict[str, Any]:
     """本文に出す銘柄名とコードを渡し、上限を超えた分はポップアップにまとめる。"""
     visible = entries[:KESSAN_NAME_LIMIT]
     text = prefix + "・".join(name + suffix for _, name, suffix in visible)
     hidden = (popup_entries or [f"{code_s} {name}" for code_s, name, _ in entries])[KESSAN_NAME_LIMIT:]
-    label = f"他{len(hidden)}銘柄"
+    label = f"他{len(hidden)}{unit}"
     if hidden:
         text += f" {label}"
     item = _item(text, url, link_label)
     item.update(stock_prefix=prefix, stock_entries=visible)
-    return _with_popup(item, label, hidden)
+    return _with_popup(item, label, hidden, unit)
 
 
 def _balance_csv_item(today: date) -> Optional[Dict[str, str]]:
@@ -355,7 +356,7 @@ def _trade_review_item(today: date) -> Optional[Dict[str, str]]:
                  "/trade-history/reviews", "振り返りを見る")
 
 
-def _portfolio_review_item(today: date, mat: _Material) -> Optional[Dict[str, str]]:
+def _portfolio_review_item(today: date, mat: _Material) -> Optional[Dict[str, Any]]:
     """前回の保有の点検より後に、点検のきっかけが起きていれば促す (issue #589)。
 
     平時は出さない (日を決めずに、防・幅超え・市場ステート・維持率の変化で点検する)。
@@ -374,8 +375,22 @@ def _portfolio_review_item(today: date, mat: _Material) -> Optional[Dict[str, st
                                            exposure_guide._load_exposure_log()["history"])
     if not portfolio_review.has_trigger(trig):
         return None
-    return _item(f"保有の点検: {portfolio_review.trigger_text(trig)} (/portfolio-review)",
-                 "/portfolio?status=hold", "保有銘柄を見る")
+    text = f"保有の点検: {portfolio_review.trigger_text(trig)} (/portfolio-review)"
+    url, link_label = "/portfolio?status=hold", "保有銘柄を見る"
+    new_over = set(trig["new_lot_over"])
+    if not new_over:
+        return _item(text, url, link_label)
+
+    entries = []
+    for lot in lots:
+        if lot["lot_key"] not in new_over:
+            continue
+        code_s = lot["code_s"]
+        opened = _md(date.fromisoformat(lot["open_date"]))
+        suffix = f" ({opened}建・{lot['kind']}{lot['qty']:,}株)"
+        entries.append((code_s, lot["stock_name"] or mat.name(code_s), suffix))
+    return _stock_item(text + "　", entries, url, link_label,
+                       [f"{code_s} {name}{suffix}" for code_s, name, suffix in entries], unit="ロット")
 
 
 def _md(day: date) -> str:

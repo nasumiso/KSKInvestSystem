@@ -11,6 +11,37 @@ from webapp import action_queue as aq
 TODAY = date(2026, 10, 12)
 
 
+def test_portfolio_review_shows_new_stop_loss_lots_with_overflow(monkeypatch):
+    from types import SimpleNamespace
+
+    import exposure_guide
+    import portfolio_review
+    from webapp import trade_episodes
+
+    lots = [
+        {"lot_key": str(i), "code_s": "6227", "stock_name": "AIメカテック",
+         "open_date": f"2026-10-0{i}", "kind": "現物", "qty": i * 100, "over_width": True}
+        for i in range(1, 6)
+    ]
+    mat = SimpleNamespace(records=[{"code_s": "6227", "status": "1保"}], exits={})
+    monkeypatch.setattr(trade_episodes, "build_fill_episodes", lambda: [])
+    monkeypatch.setattr(ps, "list_trade_ideas", lambda: [])
+    monkeypatch.setattr(ps, "list_fill_strategies", lambda: [])
+    monkeypatch.setattr(portfolio_review, "open_lots", lambda *args: lots)
+    monkeypatch.setattr(portfolio_review, "latest_review", lambda: {
+        "date": "2026-10-11", "dataset": {"defense": {"lot_over_keys": ["1"]}},
+    })
+    monkeypatch.setattr(exposure_guide, "_load_exposure_log", lambda: {"history": []})
+
+    item = aq._portfolio_review_item(TODAY, mat)
+
+    assert item["stock_entries"] == [
+        ("6227", "AIメカテック", f" (10/{i}建・現物{i * 100}株)") for i in range(2, 5)
+    ]
+    assert item["popup_label"] == "他1ロット"
+    assert item["popup"] == "6227 AIメカテック (10/5建・現物500株)"
+
+
 @pytest.mark.parametrize("broker, days_ago, fires", [
     ("楽天", 7, False),   # 閾値ちょうどは出さない
     ("楽天", 8, True),
