@@ -2592,6 +2592,9 @@ class TestPortfolioShikihoRoute:
         assert "3496" in html
         # done_count=1 (3496 が今号入力済み)、total=1 (9999 除外)
         assert '<span id="done-count">1</span> / 1' in html
+        assert 'id="filter-todo">' in html
+        html = shikiho_app.test_client().get("/portfolio/shikiho?todo=1").data.decode()
+        assert 'id="filter-todo" checked>' in html
 
     def test_shikiho_data_returns_overview_and_comments(self, shikiho_app):
         period = rs.current_shikiho_period()

@@ -181,7 +181,7 @@ def test_shikiho_item_counts_missing_in_hold_and_semi(monkeypatch):
     item = aq._shikiho_item(TODAY)
 
     assert item["text"] == "四季報 26.9 が未入力: 保有 1銘柄・準保有 2銘柄"
-    assert item["url"] == "/portfolio/shikiho?status=hold"
+    assert item["url"] == "/portfolio/shikiho?status=hold&todo=1"
 
 
 def test_build_action_queue_keeps_other_items_when_one_detector_fails(monkeypatch):

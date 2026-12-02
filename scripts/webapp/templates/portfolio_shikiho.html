@@ -41,7 +41,7 @@
 {% else %}
 <div class="sk-bar">
   <span class="sk-progress">今号({{ current_period }})入力済 <span id="done-count">{{ done_count }}</span> / {{ total }}</span>
-  <label style="cursor:pointer;"><input type="checkbox" id="filter-todo"> 今号未入力のみ</label>
+  <label style="cursor:pointer;"><input type="checkbox" id="filter-todo"{% if request.args.get("todo") == "1" %} checked{% endif %}> 今号未入力のみ</label>
   <span>
     <button type="button" class="nav-btn" id="prev-btn">← 前</button>
     <button type="button" class="nav-btn" id="next-btn">次 →</button>
@@ -135,7 +135,7 @@
     var filterToggle = document.getElementById('filter-todo');
 
     // navIds: トグル切替時に確定する固定スナップショット (保存では作り直さない)。
-    var navIds = STOCKS.map(function (s) { return s.code_s; });
+    var navIds = filteredCodes();
     var pos = 0;
     var loadedSnapshot = '';  // 直近 renderForm 時のフォーム値 (dirty 判定用)
     var saveChain = Promise.resolve();  // 保存の直列化
@@ -205,8 +205,33 @@
       doneMark.style.display = has ? '' : 'none';
     }
 
+    function filteredCodes() {
+      return STOCKS.filter(function (s) { return !filterToggle.checked || !s.has_current; })
+                   .map(function (s) { return s.code_s; });
+    }
+
     // 1 銘柄ぶんの四季報を AJAX 取得してフォームを再構築。
     function renderForm(code) {
+      if (!code) {
+        codeEl.textContent = '';
+        nameLink.textContent = '今号未入力の銘柄なし';
+        nameLink.removeAttribute('href');
+        kabuLink.removeAttribute('href');
+        form.action = '';
+        overviewEl.value = '';
+        editArea.innerHTML = '';
+        // 業績欄も消す。残すと前の銘柄の数値が「該当なし」表示の下に居座り、
+        // そのまま保存すると navIds が空で宛先不明の POST になる。
+        gyosekiRaw.value = '';
+        loadedGyosekiRaw = '';
+        renderGyosekiPreview(null);
+        gyosekiMsg.textContent = '';
+        updateCount();
+        navCountEl.textContent = '0 / 0';
+        setDoneMark(false);
+        loadedSnapshot = serializeForm();
+        return;
+      }
       var s = byCode(code);
       var enc = encodeURIComponent(code);
       codeEl.textContent = code;
@@ -409,33 +434,8 @@
     // トグル切替: 保存 flush → navIds をスナップショット再構築 → 先頭へ。
     function applyFilter() {
       flushSave().then(function () {
-        if (filterToggle.checked) {
-          navIds = STOCKS.filter(function (s) { return !s.has_current; })
-                         .map(function (s) { return s.code_s; });
-        } else {
-          navIds = STOCKS.map(function (s) { return s.code_s; });
-        }
+        navIds = filteredCodes();
         pos = 0;
-        if (navIds.length === 0) {
-          codeEl.textContent = '';
-          nameLink.textContent = '今号未入力の銘柄なし';
-          nameLink.removeAttribute('href');
-          kabuLink.removeAttribute('href');
-          form.action = '';
-          overviewEl.value = '';
-          editArea.innerHTML = '';
-          // 業績欄も消す。残すと前の銘柄の数値が「該当なし」表示の下に居座り、
-          // そのまま保存すると navIds が空で宛先不明の POST になる。
-          gyosekiRaw.value = '';
-          loadedGyosekiRaw = '';
-          renderGyosekiPreview(null);
-          gyosekiMsg.textContent = '';
-          updateCount();
-          navCountEl.textContent = '0 / 0';
-          setDoneMark(false);
-          loadedSnapshot = serializeForm();
-          return;
-        }
         renderForm(navIds[pos]);
       });
     }
