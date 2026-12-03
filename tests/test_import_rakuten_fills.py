@@ -131,15 +131,21 @@ def test_backfill_tate_price_on_reimport(tmp_path, db_path):
     assert ps.list_fills("9509", db_path=db_path)[0]["tate_price"] == 795.0
 
 
-def test_reimport_with_confirmed_amount_does_not_duplicate_credit_settle(tmp_path, db_path):
+@pytest.mark.parametrize("trade_kind,baibai,pending_price,confirmed_price,exp_price", [
+    ("信用返済", "売埋", "6,800.0", "6,800.0", 6800.0),
+    # 当日の現引は建単価のまま出て、確定後は諸経費込みの単価に変わる (7047・285A)
+    ("現引", "", "6,800.0", "6,801.7", 6801.7),
+])
+def test_reimport_with_confirmed_amount_does_not_duplicate(
+        tmp_path, db_path, trade_kind, baibai, pending_price, confirmed_price, exp_price):
     """未確定CSVの受渡金額 0 は、確定値になっても同一約定として補完する。"""
     path1 = _write_csv(
         tmp_path / "pending.csv",
-        [_row("6227", "信用返済", "売埋", "100", "6,800.0")],
+        [_row("6227", trade_kind, baibai, "100", pending_price)],
     )
     path2 = _write_csv(
         tmp_path / "confirmed.csv",
-        [_row("6227", "信用返済", "売埋", "100", "6,800.0", amount="104,868",
+        [_row("6227", trade_kind, baibai, "100", confirmed_price, amount="104,868",
               tate_date="2026/8/21", tate_price="5,750.0")],
     )
     ir.import_csv_to_fills(path1, db_path=db_path)
@@ -149,6 +155,7 @@ def test_reimport_with_confirmed_amount_does_not_duplicate_credit_settle(tmp_pat
     assert stats["imported"] == 0 and stats["skipped_dup"] == 1
     assert len(fills) == 1
     assert fills[0]["amount"] == 104868
+    assert fills[0]["price"] == exp_price
     assert fills[0]["tate_date"] == "2026-08-21"
     assert fills[0]["tate_price"] == 5750.0
 

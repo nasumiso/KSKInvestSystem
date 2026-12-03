@@ -2312,7 +2312,6 @@ class TestPortfolioBulkImport:
         assert (tmp_path / "stop_orders" / "latest.json").exists()
         assert "約定: 新規 1 件 (楽天 1)" in html
         assert "注文照会: 楽天 stockorder(JP)_20261203.csv" in html
-        assert "SBI の玉は未確認" in html
         if with_holdings:
             assert 'action="/portfolio/csv-import/apply"' in html
             # 保有反映前でも、今回の残高 CSV で突き合わせる
@@ -2329,6 +2328,22 @@ class TestPortfolioBulkImport:
         html = client.post("/portfolio/csv-import/bulk", follow_redirects=True).data.decode()
 
         assert "前回取り込んだもの (stockorder(JP)_20261203.csv" in html
+
+    @pytest.mark.parametrize("basis, expected", [
+        # SBI は必要なときだけ取るので、取っていなくても行を出さない
+        ({"楽天/現物": "未反映の CSV a.csv", "SBI/現物": "2026-11-29 18:09"}, None),
+        ({"楽天/現物": "未反映の CSV a.csv", "楽天/信用": "2026-11-30 20:59"},
+         "保有: 今回取得なし 楽天/信用 (前回取込 2026-11-30 20:59)"),
+    ])
+    def test_summary_flags_only_rakuten_sources_not_refetched(self, basis, expected):
+        from webapp.routes.portfolio import _bulk_import_summary
+        check = {"counts": dict.fromkeys(("missing", "inactive_only", "short", "covered", "unconfirmed"), 0),
+                 "coverage_pct": None, "expiring": 0, "strategy_unknown": [], "source_file": "s.csv",
+                 "fetched_at": "2026-12-04T08:00:00", "order_reused": False, "holdings_basis": basis}
+
+        texts = [x["text"] for x in _bulk_import_summary([], check, "", "2026-12-04")]
+
+        assert [t for t in texts if t.startswith("保有: 今回取得なし")] == ([expected] if expected else [])
 
     @pytest.mark.parametrize("filename, ok", [
         ("stockorder(JP)_20261203.csv", True),

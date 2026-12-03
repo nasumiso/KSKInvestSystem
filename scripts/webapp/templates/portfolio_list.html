@@ -276,6 +276,8 @@
   /* issue #635: [クイック一括取込][▾] のスプリットボタン */
   .csv-import-split { display: flex; align-items: stretch; }
   .csv-import-split .csv-import-menu { display: flex; }
+  /* flex にすると絶対配置のメニューが上端に寄るので、▾ の下に置き直す */
+  .csv-import-split .csv-import-menu > div { top: 100%; }
   .csv-import-split > form { margin: 0; }
   .csv-import-split > form > button {
     width: auto; margin: 0; padding: 0.3em 0.8em; font-size: 0.85em; white-space: nowrap;

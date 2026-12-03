@@ -4,6 +4,7 @@
 9b76d73 (2026-08-31) で楽天CSVの dedup_key から受渡金額を外した (amount=0 固定、
 occurrence の素材からも除外) が、既存 fill のキーは旧形式のまま残した。そのため
 以降の取込 (09-14, 09-22) では同じ約定が別キーになり、fill が二重に登録された。
+2026-12 に現引のキーから単価を外したとき (import_rakuten_fills.dedup_price) も、これで書き換える。
 
 処理:
     - 楽天 fill のうち旧形式キーのものについて、現行形式のキーを再計算する。
@@ -31,6 +32,7 @@ if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
 import portfolio_shelve as ps  # noqa: E402
+from import_rakuten_fills import dedup_price  # noqa: E402
 from ks_util import log_print, log_warning  # noqa: E402
 
 # 楽天CSVの (取引区分, side) → 売買区分の生文字列 (import_rakuten_fills.parse_fill_row の逆)
@@ -50,7 +52,8 @@ def _current_key(fill: Dict[str, Any], baibai: str, occurrence: int) -> str:
     return ps.make_dedup_key(
         trade_date=fill["trade_date"], code_s=fill["code_s"],
         trade_kind=fill["trade_kind"], baibai_kubun=baibai,
-        qty=fill["qty"], price=fill["price"], amount=0, occurrence=occurrence,
+        qty=fill["qty"], price=dedup_price(fill["trade_kind"], fill["price"]),
+        amount=0, occurrence=occurrence,
     )
 
 
@@ -70,7 +73,8 @@ def plan_migration(fills: List[Dict[str, Any]]) -> Dict[str, Any]:
         if baibai is None:
             unknown.append(f)
             continue
-        body = (f["code_s"], f["trade_date"], f["trade_kind"], baibai, f["qty"], f["price"])
+        body = (f["code_s"], f["trade_date"], f["trade_kind"], baibai, f["qty"],
+                dedup_price(f["trade_kind"], f["price"]))
         groups.setdefault(body, []).append(f)
 
     rekey, merge = [], []
