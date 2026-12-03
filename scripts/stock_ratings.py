@@ -617,9 +617,13 @@ def render_html(data, generated_at, system=None):
         )
         for r in group:
             s, v, m = r["scores"], r["system"]["valuation"], r["system"]["momentum"]
+            code_s, name = esc(r["code_s"]), esc(r["name"])
+            memo_link = f'<a href="#s{code_s}" aria-label="{name}の台帳メモへ移動">'
+            rank_cell = "—" if archive else f'{memo_link}{rank[r["code_s"]]}</a>'
+            code_cell = f"{memo_link}{code_s}</a>" if archive else code_s
             parts.append(
-                f'<tr><td class="num">{rank.get(r["code_s"], "—")}</td><td>{esc(r["code_s"])}</td>'
-                f'<td><a href="#s{esc(r["code_s"])}">{esc(r["name"])}</a></td>'
+                f'<tr><td class="num">{rank_cell}</td><td>{code_cell}</td>'
+                f'<td><a href="/stock/{code_s}">{name}</a></td>'
                 f'<td class="num">{s.get("fund", "—")}</td><td class="num">{s.get("mispricing", "—")}</td>'
                 f'<td class="num">{_cell(v["score"], v["missing"])}</td>'
                 f'<td class="num">{_cell(m["total"], m["missing"])}</td>'

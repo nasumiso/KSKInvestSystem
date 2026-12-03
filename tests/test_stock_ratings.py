@@ -1,6 +1,7 @@
 """stock_ratings.py のテスト (tmp_path 上に JSON を作る。本番の KS_DATA_DIR には触れない)"""
 
 import json
+import re
 from datetime import date
 
 import pytest
@@ -110,8 +111,8 @@ def test_archive_is_excluded_from_list_and_ranking(ratings_dir):
     assert [r["code_s"] for r in sr.list_ratings(ratings_dir=ratings_dir)] == ["3697"]
     assert [r["code_s"] for r in sr.list_ratings("Archive", ratings_dir=ratings_dir)] == ["6134"]
     page = (ratings_dir / sr.HTML_FILENAME).read_text(encoding="utf-8")
-    assert '<td class="num">1</td><td>3697</td>' in page
-    assert '<td class="num">—</td><td>6134</td>' in page
+    assert re.search(r'<td class="num"><a href="#s3697"[^>]*>1</a></td><td>3697</td>', page)
+    assert re.search(r'<td class="num">—</td><td><a href="#s6134"[^>]*>6134</a></td>', page)
     assert page.index('<details class="archive">') < page.index('href="#s6134"')
 
 
@@ -152,6 +153,10 @@ def test_update_regenerates_html(ratings_dir):
                      "新規", "cli", ratings_dir=ratings_dir)
 
     page = (ratings_dir / sr.HTML_FILENAME).read_text(encoding="utf-8")
+    assert '<a href="/stock/4417">GSX</a>' in page
+    assert re.search(r'<td class="num"><a href="#s4417" aria-label="GSXの台帳メモへ移動">\d+</a></td>', page)
+    assert ">台帳メモ</a>" not in page
+    assert '<details id="s4417">' in page
     assert page.index("<h2>Active") < page.index('href="#s6134"') < page.index('href="#s3697"')
     assert page.index('href="#s3697"') < page.index("<h2>Watch") < page.index('href="#s4417"')
     assert "&lt;b&gt;受注&lt;/b&gt; &amp; 利益率" in page and "<b>受注" not in page
