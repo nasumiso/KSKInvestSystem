@@ -184,6 +184,34 @@ def _is_ma_violation_for_position(
     return str(a_day_date) >= str(hold_started_at)
 
 
+def has_unrecovered_ma_break(state: Any, ma_label: str) -> bool:
+    """最後の MA 回復より後に、MA 割れが確定した「防」があるか (issue #526)。
+
+    損切りライン割れだけの防は数えない (MA の上に戻っても「回復」ではないため)。
+    """
+    if not ma_label or not isinstance(state, dict):
+        return False
+    last = max((str(r.get("date")) for r in state.get("recoveries") or []
+                if is_valid_ma_recovery(r)), default="")
+    return any(
+        str(e.get("date") or "") > last and f"{ma_label}割れ確定" in (e.get("reasons") or [])
+        for e in state.get("events") or [] if isinstance(e, dict)
+    )
+
+
+def _ma_break_beyond_window(violation: Any, ma_label: str, previous_state: Any) -> bool:
+    """MA 割れ確定の防が続いたまま、A日が日足の取得期間 (3か月) から外れたか。
+
+    A日が見つからない (a_day_date が空) だけでは「MA の下で買った玉」と区別できないため、
+    このサイクルで回復していない MA 割れ確定の記録があるときだけ、確定のまま扱う。
+    """
+    return (
+        isinstance(violation, dict) and bool(violation.get("breached"))
+        and "a_day_date" in violation and not violation.get("a_day_date")
+        and has_unrecovered_ma_break(previous_state, ma_label)
+    )
+
+
 def evaluate_exit_signal(
     exit_rule: Optional[Dict[str, Any]],
     stock: Dict[str, Any],
@@ -209,6 +237,8 @@ def evaluate_exit_signal(
     ma_label, violation = _exit_ma(exit_rule, stock)
     ma_active = _is_ma_violation_for_position(violation, position)
     if ma_active and violation.get("confirmed"):
+        reasons.append(f"{ma_label}割れ確定")
+    elif _ma_break_beyond_window(violation, ma_label, previous_state):
         reasons.append(f"{ma_label}割れ確定")
     if reasons:
         return {"level": "防", "date": str(signal_date), "close": close, "reasons": reasons,
