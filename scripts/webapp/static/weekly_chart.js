@@ -19,11 +19,12 @@
   // 日足から補った週は実際の最終営業日を出す。
   function weekLegend(w) {
     var label = w.through ? mdOf(w.through, 0, true) + 'まで' : '週末 ' + mdOf(w.date, 4, false);
+    var creditDate = w.credit_date ? '<span class="wk-k">信用 ' + mdOf(w.credit_date, 0, true) + '</span>' : '';
     return '<div><span class="wk-k">' + label + '</span> 終値 <b>' + fmtNum(w.c) + '</b>'
       + swatch('#e90') + '10週 ' + fmtNum(w.ma10) + swatch('#090') + '30週 ' + fmtNum(w.ma30)
       + swatch('#909') + '40週 ' + fmtNum(w.ma40) + swatch('#333', true) + '買い方の平均建値 ' + fmtNum(w.avg_cost)
       + (w.rs_high ? ' <span class="wk-rs-high" title="RSライン (対TOPIX) が52週の新高値">● RS新高値</span>' : '') + '</div>'
-      + '<div>' + swatch('#c0392b') + '買残 ' + fmtShares(w.buy) + swatch('#2c6fa0') + '売残 ' + fmtShares(w.sell)
+      + '<div>' + creditDate + swatch('#c0392b') + '買残 ' + fmtShares(w.buy) + swatch('#2c6fa0') + '売残 ' + fmtShares(w.sell)
       + ' 倍率 ' + (w.ratio == null ? '—' : w.ratio.toFixed(1))
       + swatch('#b8860b') + '評価損益率 <b>' + fmtRate(w.eval_rate) + '</b></div>';
   }
@@ -36,7 +37,7 @@
     }
     var html = parts.length ? '<span class="wk-k">最新</span> ' + parts.join(' / ') : '';
     if (!data.splits_known) {
-      html += ' <span class="wk-warn" title="週足キャッシュに分割の記録がまだ無い (次に週足を取り直すと入る)。分割があった銘柄は信用残の線に段差が出る">分割未確認</span>';
+      html += ' <span class="wk-warn" title="週足キャッシュに分割の記録がないため、信用残の株数は分割未調整です">分割未確認</span>';
     }
     return html ? '<div class="wk-latest">' + html + '</div>' : '';
   }

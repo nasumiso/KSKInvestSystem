@@ -283,9 +283,8 @@ def calc_avg_volume_d(price_list):
     return res
 
 
-def parse_price_d_html_kabutan(html):
-    """日次の株探価格htmlデータを解析する"""
-    # ---- 日次データの作成
+def extract_kabutan_daily_rows(html):
+    """株探の日足HTMLから日付、OHLC、前日比、出来高の行を取り出す。"""
     daily_price_list = []
     for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", html, re.DOTALL):
         day = re.search(r'<time datetime="[^"]*">([^<]*)</time>', row)
@@ -301,6 +300,12 @@ def parse_price_d_html_kabutan(html):
             continue
         daily_price_list.append((day[1], *cells))
 
+    return daily_price_list
+
+
+def parse_price_d_html_kabutan(html):
+    """日次の株探価格htmlデータを解析する"""
+    daily_price_list = extract_kabutan_daily_rows(html)
     dic = _calc_daily_indicators(daily_price_list)
     # Stalling Day を後付け検出するため raw データを内部的に保持
     if dic:
@@ -976,33 +981,35 @@ def _calc_weekly_indicators(weekly_price_list, cur_prices=[]):
     return price_dict
 
 
+def extract_kabutan_weekly_rows(htmls):
+    """株探の週足HTMLから日付、OHLC、前週比、出来高の行を取り出す。"""
+    # index: [0]日付、[1]始値、[2]高値、[3]安値、[4]終値、前週比、前週比％、[7]売買高
+    weekly_price_list = []  # 週次価格データ
+    for ind, html in enumerate(htmls):
+        if not html:
+            continue
+        j = 0
+        for m in re.finditer(
+            r'<th scope="row"><time datetime=".*?">(.*?)</time></th>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>',
+            html,
+            re.DOTALL,
+        ):
+            if ind >= 1 and j == 0:
+                # 変則的だが、2ページ以降の最初の要素は現在株価なので省く
+                j += 1
+                continue
+            weekly_price_list.append(m.groups())
+            # print m.groups()
+            j += 1
+    return weekly_price_list
+
+
 def parse_pricew_htmls_kabutan(htmls, cur_prices=[]):
     """株探の週次HTMLデータからweekly_price_listを抽出し、指標を計算する"""
-
-    # ---- 週次データを集計
-    def calc_weekly_price_list():
-        # index: [0]日付、[1]始値、[2]高値、[3]安値、[4]終値、前週比、前週比％、[7]売買高
-        weekly_price_list = []  # 週次価格データ
-        for ind, html in enumerate(htmls):
-            if not html:
-                log_warning("!!! 週次データが取得できていない", ind + 1, "ページ目")
-                continue
-            j = 0
-            for m in re.finditer(
-                r'<th scope="row"><time datetime=".*?">(.*?)</time></th>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>[\r\n]+<td>(.*?)</td>',
-                html,
-                re.DOTALL,
-            ):
-                if ind >= 1 and j == 0:
-                    # 変則的だが、2ページ以降の最初の要素は現在株価なので省く
-                    j += 1
-                    continue
-                weekly_price_list.append(m.groups())
-                # print m.groups()
-                j += 1
-        return weekly_price_list
-
-    weekly_price_list = calc_weekly_price_list()
+    for ind, html in enumerate(htmls, start=1):
+        if not html:
+            log_warning("!!! 週次データが取得できていない", ind, "ページ目")
+    weekly_price_list = extract_kabutan_weekly_rows(htmls)
     parsed_data = _calc_weekly_indicators(weekly_price_list, cur_prices)
     parsed_data["_weekly_price_list_raw"] = weekly_price_list
     return parsed_data

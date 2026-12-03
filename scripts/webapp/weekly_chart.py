@@ -3,7 +3,7 @@
 週足キャッシュ (2年) と直近の日足キャッシュから、ローソク足・10/30/40週線・出来高・決算日と、
 信用残 (#612) の買残・売残・買い方の平均建値・評価損益率を、手書きの SVG で描く。
 中身 (期間・移動平均・出来高) は stage_llm.render_chart の LLM 用画像とそろえる。
-WebApp は yfinance を呼ばないので、キャッシュに無いものは描かない。
+yfinance の週足が足りない銘柄は、日次バッチが取得済みの株探の週足・日足を使う。
 
 凡例とホバー (マウスを乗せた週の値) は、ページ側の JS が埋め込みの JSON から書く。
 """
@@ -11,11 +11,21 @@ WebApp は yfinance を呼ばないので、キャッシュに無いものは描
 import html
 import math
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from jinja2.utils import htmlsafe_json_dumps
 
 MIN_WEEKS = 10
+# 株探で描く銘柄の確認済み分割 (権利落日) と、無配実績・予想を確認した期間。
+# 418A: https://www.taisyaku.jp/media/20251117_bunkatsuseisunago.pdf
+# https://fs2.magicalir.net/tdnet/2026/418A/20261014550359.pdf
+KABUTAN_VERIFIED_ACTIONS = {
+    "418A": {
+        "splits": {"2025-11-27": 2.0},
+        "dividend_free": (date(2025, 10, 7), date(2026, 11, 30)),
+    },
+}
 MA_WINDOWS = (10, 30, 40)
 MA_COLORS = {10: "#e90", 30: "#090", 40: "#909"}
 UP_COLOR, DOWN_COLOR = "#d33", "#27c"  # LLM 用の絵と同じ
@@ -60,21 +70,50 @@ def _read_weekly_bars(code_s: str) -> List[Dict[str, Any]]:
 def read_daily_bars(code_s: str) -> Dict[date, Dict[str, float]]:
     """日足キャッシュから、価格日までの OHLC と出来高を読む。"""
     import price
-    from ks_util import get_price_day
 
     _, rows = price._load_yfinance_cache(price.YFINANCE_CACHE_FNAME % code_s)
+    return _read_dated_bars(rows or [], volume_index=5)
+
+
+def _read_dated_bars(rows, volume_index: int) -> Dict[date, Dict[str, float]]:
+    """価格日までの有効な OHLC と出来高を日付で引けるようにする。"""
+    import price
+    from ks_util import get_price_day
+
     price_day = get_price_day(datetime.now())
     bars = {}
-    for row in rows or []:
+    for row in rows:
         try:
             d = price.parse_date_str(str(row[0]))
-            o, h, l, c, v = map(_num, row[1:6])
+            o, h, l, c = map(_num, row[1:5])
+            v = _num(row[volume_index])
         except (IndexError, ValueError, TypeError):
             continue
         if (d is not None and d <= price_day and all(math.isfinite(x) for x in (o, h, l, c, v))
                 and l > 0 and l <= min(o, c) <= max(o, c) <= h and v >= 0):
             bars[d] = {"o": o, "h": h, "l": l, "c": c, "v": v}
     return bars
+
+
+def _read_cached_html(path: str) -> str:
+    """日次バッチが書いた株探HTMLだけを読む。"""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def _read_kabutan_weekly_bars(code_s: str) -> List[Dict[str, Any]]:
+    """株探週足を古い順に並べ、株探の価格日を保持して週の座標を月曜にそろえる。"""
+    import price
+
+    pages = [_read_cached_html(price.PRICE_FNAME_KABUTAN % (code_s, page)) for page in (1, 2)]
+    rows = price.extract_kabutan_weekly_rows(pages)
+    by_week = {}
+    for day, bar in sorted(_read_dated_bars(rows, volume_index=7).items()):
+        monday = day - timedelta(days=day.weekday())
+        by_week[monday] = {**bar, "date": monday, "through": day}
+    return list(by_week.values())
 
 
 def weeks_from_daily(daily: Dict[date, Dict[str, float]], last_week: date) -> List[Dict[str, Any]]:
@@ -105,8 +144,7 @@ def _week_key(d: date) -> tuple:
 def _rs_series(bars: List[Dict[str, Any]]) -> List[Optional[float]]:
     """週足の RSライン (issue #624)。銘柄の終値 ÷ TOPIX連動ETF の終値を、同じ ISO 週どうしで割る。
 
-    どちらも yfinance の配当調整済み・確定週の週足キャッシュなので、配当と月曜ラベルがそろう。
-    ETF のキャッシュが無い週は None。
+    銘柄は yfinance の配当調整済み週足または無配を確認した株探週足。ETF のキャッシュが無い週は None。
     """
     import price
 
@@ -135,25 +173,55 @@ def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
     日足キャッシュ、週足キャッシュの終値をその週の金曜に当てたもの (金曜が休日の週は欠ける) の順。
     """
     import credit_history
+    import portfolio_shelve
     import price
     from webapp.helpers import _episode_kessan_events
 
     bars = _read_weekly_bars(code_s)
+    use_kabutan = len(bars) < MIN_WEEKS
+    if use_kabutan:
+        bars = _read_kabutan_weekly_bars(code_s)
     if len(bars) < MIN_WEEKS:
         return None
-    daily_bars = read_daily_bars(code_s)
+    if use_kabutan:
+        page = _read_cached_html(price.PRICE_D_FNAME_KABUTAN % (code_s, 1))
+        daily_bars = _read_dated_bars(price.extract_kabutan_daily_rows(page), volume_index=7)
+    else:
+        daily_bars = read_daily_bars(code_s)
     newer_bars = weeks_from_daily(daily_bars, bars[-1]["date"])
     last_week = _week_key(bars[-1]["date"])
-    fridays = {(b["date"] + timedelta(days=4)).isoformat(): b["c"] for b in bars}
-    rs = _rs_series(bars) + [None] * len(newer_bars)
+    actions = KABUTAN_VERIFIED_ACTIONS.get(code_s) if use_kabutan else None
+    if not use_kabutan:
+        rs = _rs_series(bars)
+    elif actions:
+        start, end = actions["dividend_free"]
+        rs = [value if start <= bar["through"] <= end else None
+              for bar, value in zip(bars, _rs_series(bars))]
+    else:
+        rs = [None] * len(bars)
+    rs += [None] * len(newer_bars)
     bars = bars + newer_bars
     closes = [b["c"] for b in bars]
     mas = {w: _moving_average(closes, w) for w in MA_WINDOWS}
     rs_highs = _rs_highs(rs)
 
-    splits = price.load_weekly_splits(code_s)
-    daily = {d.isoformat(): b["c"] for d, b in daily_bars.items()}
-    credit = credit_history.chart_rows(code_s, daily, splits or [], fridays)
+    if use_kabutan and not actions:
+        splits = None
+        credit = credit_history.weekly_rows(
+            credit_history.load_kabutan(code_s), credit_history.load_jpx_daily(code_s), {}, []
+        )
+    else:
+        if actions:
+            split_by_date = dict(actions["splits"])
+            split_by_date.update({e["ex_date"]: e["ratio"] for e in portfolio_shelve.get_split_adjustments(code_s)})
+            splits = sorted(split_by_date.items())
+            weekly_closes = {b["through"].isoformat(): b["c"] for b in bars}
+        else:
+            splits = price.load_weekly_splits(code_s)
+            weekly_closes = {(b["date"] + timedelta(days=4)).isoformat(): b["c"]
+                             for b in bars if "through" not in b}
+        daily = {d.isoformat(): b["c"] for d, b in daily_bars.items()}
+        credit = credit_history.chart_rows(code_s, daily, splits or [], weekly_closes)
     credit_by_week = {_week_key(date.fromisoformat(r["date"])): r for r in credit}
 
     weeks = []
@@ -163,7 +231,9 @@ def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
             "date": b["date"].isoformat(), "o": b["o"], "h": b["h"], "l": b["l"], "c": b["c"], "v": b["v"],
             **{"ma%d" % w: mas[w][i] for w in MA_WINDOWS},
             "buy": cr.get("buy_shares"), "sell": cr.get("sell_shares"), "ratio": cr.get("ratio"),
-            "avg_cost": cr.get("avg_cost"), "eval_rate": cr.get("eval_rate"),
+            "credit_date": cr.get("date") if use_kabutan else None,
+            "avg_cost": None if use_kabutan and splits is None else cr.get("avg_cost"),
+            "eval_rate": cr.get("eval_rate"),
             "rs": rs[i], "rs_high": rs_highs[i],
             "through": b["through"].isoformat() if "through" in b else None,
         })
@@ -181,6 +251,7 @@ def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
         "kessan": _episode_kessan_events(code_s, bars[0]["date"], bars[-1]["date"]),
         "latest": latest or None,
         "splits_known": splits is not None,
+        "use_kabutan": use_kabutan,
     }
 
 
@@ -248,6 +319,9 @@ def render_weekly_chart_html(data: Optional[Dict[str, Any]]) -> str:
     values = [w["h"] for w in weeks] + [w["l"] for w in weeks] + [
         w[k] for w in weeks for k in ("ma10", "ma30", "ma40", "avg_cost") if w[k]]
     notes = []
+    if data.get("use_kabutan"):
+        end = weeks[-1]["through"]
+        notes.append(f'株探 · {len(weeks)}週（{weeks[0]["through"]}〜{end}）')
     stage = data.get("stage_llm")
     if stage:
         friday = date.fromisoformat(stage["week"]) + timedelta(days=4)
