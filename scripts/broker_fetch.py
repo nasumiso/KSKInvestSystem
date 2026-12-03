@@ -112,27 +112,35 @@ class _Fetcher:
         self.save(lambda: page.locator("a[onclick*='csvDownLoad']").first.click())
 
     def sbi(self) -> None:
-        """SBI: 保有証券・信用建玉・取引履歴 (期間は初期値の1ヶ月)。口座管理のタブは画像なので alt で探す。"""
+        """SBI: 保有証券・信用建玉・取引履歴 (期間は初期値)。
+
+        口座管理のタブは1枚の画像に重ねたクリック領域 (area) なので、その行き先を開く。
+        CSV のリンクはどの画面も行き先に _ActionID=csv を含む (2026-12-04 に実画面で確認)。
+        注文照会・注文履歴には CSV が無い。
+        """
         page = self.page
+        csv_link = "a[href*='_ActionID=csv']"
         self.step = "SBI: ログイン待ち"
         page.goto(SBI_TOP)
         logout = page.locator("a:has-text('ログアウト'), img[alt='ログアウト']").first
         logout.wait_for(timeout=LOGIN_TIMEOUT_SEC * 1000)
 
         self.step = "SBI: 保有証券"
-        page.locator("a:has-text('口座管理'), img[alt='口座管理']").first.click()
-        page.locator("img[alt='保有証券']").first.click()
-        self.save(lambda: page.get_by_text("CSVダウンロード").first.click())
+        # ホームの「口座管理」は名前の無いアイコンのリンクなので、行き先で探す
+        page.locator("a[href*='WPLETacR001Control']:visible").first.click()
+        page.wait_for_load_state()
+        page.goto(page.locator("area[alt='保有証券']").first.evaluate("a => a.href"))
+        self.save(lambda: page.locator(csv_link).first.click())
 
         self.step = "SBI: 信用建玉"
-        page.locator("img[alt='信用建玉']").first.click()
-        self.save(lambda: page.get_by_text("CSVダウンロード").first.click())
+        page.goto(page.locator("area[alt='信用建玉']").first.evaluate("a => a.href"))
+        self.save(lambda: page.locator(csv_link).first.click())
 
         self.step = "SBI: 取引履歴"
         self.link("取引履歴").click()
         page.get_by_role("button", name="照会").first.click()
         page.wait_for_load_state()
-        self.save(lambda: page.get_by_text("CSVダウンロード").first.click())
+        self.save(lambda: page.locator(csv_link).first.click())
 
 
 # --debug のとき、止まった後にブラウザを開いたまま待つ時間 (秒) と、外からつなぐポート (MBA の中だけ)
