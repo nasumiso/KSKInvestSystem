@@ -852,7 +852,8 @@ def _bulk_import_summary(trade_results: list, check: Optional[dict], check_error
     """一括取り込みの結果を、画面に出す行 ({"level": ok/warn/alert, "text"}) にする (issue #635)。
 
     取得した時点と対象の範囲を明示し、今回取り直していない情報 (前回と同じ注文照会、
-    今回の CSV が無い保有ソース、注文を取らない SBI) は warn で区別する。
+    今回の CSV が無い保有ソース) は warn で区別する。SBI の玉は注文を取らないので常に未確認だが、
+    毎回同じ行になるので出さない (逆指値の件数の「未確認」に入る)。
     逆指値の詳細 (入れる値) は stop_orders.py check の報告と /portfolio-review が受け持つ。
     """
     lines = []
@@ -898,7 +899,6 @@ def _bulk_import_summary(trade_results: list, check: Optional[dict], check_error
         lines.append({"level": "warn", "text": f"注文照会: 今日のものではありません ({check['source_file']}、取得 {fetched})"})
     else:
         lines.append({"level": "ok", "text": f"注文照会: 楽天 {check['source_file']} (取得 {fetched})"})
-    lines.append({"level": "warn", "text": "SBI は注文照会を取り込まないため、SBI の玉は未確認です"})
 
     basis = check.get("holdings_basis") or {}
     fresh = [k for k, v in sorted(basis.items()) if v.startswith("未反映の CSV")]

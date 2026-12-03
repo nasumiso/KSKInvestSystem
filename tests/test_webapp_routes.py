@@ -2312,7 +2312,6 @@ class TestPortfolioBulkImport:
         assert (tmp_path / "stop_orders" / "latest.json").exists()
         assert "約定: 新規 1 件 (楽天 1)" in html
         assert "注文照会: 楽天 stockorder(JP)_20261203.csv" in html
-        assert "SBI の玉は未確認" in html
         if with_holdings:
             assert 'action="/portfolio/csv-import/apply"' in html
             # 保有反映前でも、今回の残高 CSV で突き合わせる
