@@ -1185,6 +1185,9 @@ def _backfill_fill(value: Dict[str, Any], fill: Dict[str, Any]) -> bool:
     # 楽天の未確定CSVは受渡金額を 0 として出す。後続CSVの確定値で置換する。
     if value.get("amount") == 0 and fill.get("amount") not in (None, 0):
         value["amount"] = fill["amount"]
+        # 現引は確定時に単価も諸経費込みに変わる (dedup_key に単価を含めていない)
+        if value.get("trade_kind") == "現引" and fill.get("price"):
+            value["price"] = fill["price"]
         updated = True
     return updated
 

@@ -127,6 +127,15 @@ def _normalize_trade_date(raw: str) -> Optional[str]:
     return d.isoformat()
 
 
+def dedup_price(trade_kind: str, price: float) -> float:
+    """dedup_key に入れる単価。現引は 0 にする。
+
+    当日の現引は単価が建単価のまま受渡金額 0 で出て、確定後は諸経費込みの単価に変わる
+    (2026-12 に 7047・285A が二重取込された)。同日の別の現引は occurrence で分ける。
+    """
+    return 0.0 if trade_kind == TRADE_KIND_GENBIKI else price
+
+
 class RowSkip(Exception):
     """パース対象外の行 (無効コード・未知区分・数量欠落など)。理由を保持する。"""
 
@@ -233,6 +242,7 @@ def import_csv_to_fills(
         # occurrence: 同一CSV内で同じ約定本体を持つ行の出現順。
         # 受渡金額はCSVの再出力時に 0 → 確定値へ変わることがあるため、同じ約定を
         # 別 fill にしないよう識別子から除外する。
+        price = dedup_price(parsed["trade_kind"], parsed["price"])
         occ_key = "|".join(
             [
                 parsed["trade_date"],
@@ -240,7 +250,7 @@ def import_csv_to_fills(
                 parsed["trade_kind"],
                 parsed["baibai"],
                 str(parsed["qty"]),
-                f"{parsed['price']:.4f}",
+                f"{price:.4f}",
             ]
         )
         occurrence = occurrence_counter.get(occ_key, 0)
@@ -252,7 +262,7 @@ def import_csv_to_fills(
             trade_kind=parsed["trade_kind"],
             baibai_kubun=parsed["baibai"],
             qty=parsed["qty"],
-            price=parsed["price"],
+            price=price,
             # 楽天の受渡金額は約定の識別子ではない（未確定CSVでは 0 になる）。
             amount=0,
             occurrence=occurrence,

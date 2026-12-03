@@ -66,3 +66,18 @@ def test_merge_duplicates_and_reimport_is_idempotent(tmp_path):
     assert stats["imported"] == 0
     assert sorted(f["seq"] for f in ps.list_fills(db_path=db_path)) == sorted(
         [old_buy["seq"], old_sell["seq"]])
+
+
+def test_genbiki_rekeyed_without_price(tmp_path):
+    """単価入りのキーで取込済みの現引は、単価を外したキーに書き換わり、確定後の再取込で重複しない。"""
+    db_path = str(tmp_path / "fills")
+    old = _append_old_format(db_path, "現引", "", "buy", 100, 1168.0, 0)
+    plan = mig.plan_migration(ps.list_fills(db_path=db_path))
+    assert (len(plan["merge"]), len(plan["rekey"])) == (0, 1)
+    mig.apply_migration(plan, db_path=db_path)
+
+    csv_path = _write_csv(tmp_path / "t.csv", [("現引", "", "100", "1,168.17", "116,817")])
+    stats = ir.import_csv_to_fills(csv_path, db_path=db_path)
+    fills = ps.list_fills(db_path=db_path)
+    assert stats["imported"] == 0
+    assert [(f["seq"], f["price"], f["amount"]) for f in fills] == [(old["seq"], 1168.17, 116817)]
