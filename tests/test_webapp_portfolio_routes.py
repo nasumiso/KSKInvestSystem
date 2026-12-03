@@ -1405,10 +1405,15 @@ class TestPortfolioCharts:
 
         weekly_cells = ("100", "115", "95", "110", "0", "0", "1,500")
         fridays = [datetime.date(2025, 12, 5) - datetime.timedelta(weeks=i) for i in range(10)]
-        weekly_rows = [row(day, weekly_cells) for day in fridays]
+        weekly_rows = [row(fridays[0] - datetime.timedelta(days=1), weekly_cells)]
+        weekly_rows.extend(row(day, weekly_cells) for day in fridays[1:])
         (tmp_path / "418A_1.html").write_text("".join(weekly_rows[:5]))
         (tmp_path / "418A_2.html").write_text(weekly_rows[0] + "".join(weekly_rows[5:]))
-        (tmp_path / "418A_d_1.html").write_text(row("2025-12-08", ("110", "130", "105", "120", "10", "0", "900")))
+        daily_cells = ("110", "130", "105", "120", "10", "0", "900")
+        (tmp_path / "418A_d_1.html").write_text(
+            row("2025-12-08", daily_cells) + row("2025-12-05", daily_cells)
+            + row("2025-12-04", ("110", "115", "105", "110", "0", "0", "800"))
+        )
         monkeypatch.setattr(price, "YFINANCE_WEEKLY_CACHE_FNAME", str(tmp_path / "%s.json"))
         monkeypatch.setattr(price, "PRICE_FNAME_KABUTAN", str(tmp_path / "%s_%d.html"))
         monkeypatch.setattr(price, "PRICE_D_FNAME_KABUTAN", str(tmp_path / "%s_d_%d.html"))
@@ -1424,7 +1429,7 @@ class TestPortfolioCharts:
         monkeypatch.setattr("credit_history.load_jpx_daily", lambda code: {
             "2025-11-21": [100, 20000, 10, 1000],
             "2025-11-28": [200, 20000, 20, 1000],
-            "2025-12-04": [200, 20000, 20, 1000],
+            "2025-12-03": [200, 20000, 20, 1000],
         })
 
         resp = client.get("/portfolio/charts/weekly/418A")
@@ -1434,20 +1439,22 @@ class TestPortfolioCharts:
         data = json.loads(re.search(r'class="wk-data">(.*?)</script>', html).group(1))
         previous, latest = data["weeks"][-2:]
         assert (previous["date"], previous["through"], previous["c"], previous["v"]) == (
-            "2025-12-01", "2025-12-05", 110, 1500
+            "2025-12-01", "2025-12-05", 120, 2400
         )
+        assert (previous["o"], previous["h"], previous["l"]) == (100, 130, 95)
         before_split, after_split = data["weeks"][-4:-2]
         assert data["splits_known"] is verified
         if verified:
             assert before_split["buy"] == after_split["buy"] == 200
             assert before_split["avg_cost"] == after_split["avg_cost"] == 100
             assert before_split["eval_rate"] == pytest.approx(0.10)
-            assert previous["rs"] == pytest.approx(0.55)
+            assert after_split["rs"] == pytest.approx(0.55)
         else:
             assert before_split["buy"] == 100
-            assert before_split["avg_cost"] is before_split["eval_rate"] is previous["rs"] is None
+            assert before_split["avg_cost"] is before_split["eval_rate"] is after_split["rs"] is None
+        assert previous["rs"] is None  # 日足で補った週は確定週のRSに含めない
         assert previous["eval_rate"] is None  # 信用残の日と週足の終値の日が違う
-        assert previous["credit_date"] == "2025-12-04"
+        assert previous["credit_date"] == "2025-12-03"
         assert (latest["date"], latest["through"], latest["c"], latest["v"]) == ("2025-12-08", "2025-12-08", 120, 900)
 
     @pytest.mark.parametrize(

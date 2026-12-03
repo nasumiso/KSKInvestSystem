@@ -188,8 +188,17 @@ def build_weekly_chart_data(code_s: str) -> Optional[Dict[str, Any]]:
         daily_bars = _read_dated_bars(price.extract_kabutan_daily_rows(page), volume_index=7)
     else:
         daily_bars = read_daily_bars(code_s)
-    newer_bars = weeks_from_daily(daily_bars, bars[-1]["date"])
     last_week = _week_key(bars[-1]["date"])
+    newer_bars = weeks_from_daily(daily_bars, bars[-1]["date"])
+    if use_kabutan:
+        last_bar = bars[-1]
+        through = last_bar["through"]
+        # 株探の週足に集計済みの日を除き、同じ週の後続の日足だけを足す。
+        later_days = {d: b for d, b in daily_bars.items() if d > through and _week_key(d) == last_week}
+        if later_days:
+            extended = weeks_from_daily({through: last_bar, **later_days}, last_bar["date"] - timedelta(days=7))
+            bars = bars[:-1]
+            newer_bars = extended + newer_bars
     actions = KABUTAN_VERIFIED_ACTIONS.get(code_s) if use_kabutan else None
     if not use_kabutan:
         rs = _rs_series(bars)
