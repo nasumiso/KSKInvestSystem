@@ -240,13 +240,15 @@ def _emotion_item(today: date) -> Optional[Dict[str, str]]:
 def _fng_fear_item(today: date) -> Optional[Dict[str, str]]:
     """日本版 F&G が Extreme Fear の日に、買い向かいの準備を促す (issue #593)。
 
-    パニックの最中に近い合図なので、量は増やさない。買い向かうのは信用評価損益率の合図が出てから。
+    信用評価損益率の買い向かい期間中は、合図待ちの案内を出さない。
     """
     import exposure_guide  # 遅延 import (webapp.helpers との循環回避)
     import margin_estimate
 
     fng, _ = exposure_guide.read_fng_jp(today=today)
     if fng is None or fng >= margin_estimate.FNG_EXTREME_FEAR:
+        return None
+    if margin_estimate.boost_until(exposure_guide.read_credit_history(), today.isoformat()):
         return None
     return _item(f"準備: 日本版 F&G が Extreme Fear ({fng:.0f})。拾う候補と余力を確かめる"
                  " (買い向かうのは信用の合図が出てから)", "/portfolio?status=hold", "保有銘柄を見る")

@@ -100,8 +100,30 @@ def test_emotion_and_fng_items(monkeypatch, entries, real_today, fng, expected):
     monkeypatch.setattr(ps, "list_emotion_scores", lambda **k: entries)
     monkeypatch.setattr(aq, "_real_today", lambda: real_today)
     monkeypatch.setattr(exposure_guide, "read_fng_jp", lambda **k: (fng, "2026-11-27"))
+    monkeypatch.setattr(exposure_guide, "read_credit_history", lambda: [])
     items = [i for i in (aq._emotion_item(TODAY), aq._fng_fear_item(TODAY)) if i]
     assert (not items) if expected is None else any(expected in i["text"] for i in items)
+
+
+@pytest.mark.parametrize("today, shows_preparation", [
+    (date(2026, 10, 8), True),   # 合図の前日
+    (date(2026, 10, 9), False),  # 合図が有効になった日
+    (date(2027, 1, 9), False),   # 買い向かい期間の最終日
+    (date(2027, 1, 10), True),   # 買い向かい期間の翌日
+])
+def test_fng_preparation_hidden_during_credit_boost(monkeypatch, today, shows_preparation):
+    import exposure_guide
+
+    monkeypatch.setattr(exposure_guide, "read_fng_jp", lambda **k: (17, today.isoformat()))
+    monkeypatch.setattr(exposure_guide, "read_credit_history", lambda: [
+        {"date": "2026-09-25", "credit_eval_rate": -20.0},
+        {"date": "2026-10-02", "credit_eval_rate": -17.0},
+    ])
+
+    item = aq._fng_fear_item(today)
+    assert (item is not None) == shows_preparation
+    if item:
+        assert "買い向かうのは信用の合図が出てから" in item["text"]
 
 
 @pytest.mark.parametrize("files, real_today, expected", [
