@@ -9,6 +9,8 @@ POST /portfolio/bulk-transition                  : ステータスを一括変�
 POST /portfolio/<code_s>/memo                    : memo 部分更新 (issue #175)
 POST /portfolio/csv-import/preview               : ポートフォリオCSV差分プレビュー (issue #397 Phase3)
 POST /portfolio/csv-import/quick                 : ダウンロードフォルダ (MBA または ~/Downloads) から未取込CSVを自動発見してプレビュー
+POST /portfolio/csv-import/bulk                  : 約定・注文照会 (逆指値)・保有をまとめて取り込み、保有の差分プレビューへ (issue #635)
+POST /portfolio/stop-orders/import               : 注文照会 CSV を手で選んで逆指値を突き合わせる (issue #635)
 POST /portfolio/csv-import/apply                 : ポートフォリオCSV反映
 
 portfolio_shelve のレコードに stocks_shelve から指標を補完して表示する。
@@ -21,6 +23,7 @@ issue #215: ページング/ソートを廃止し、status は単一選択化、
 
 import datetime
 import os
+from fnmatch import fnmatch
 import re
 import shutil
 import uuid
@@ -36,7 +39,7 @@ import margin_estimate as me
 import portfolio_shelve as ps
 import research_shelve
 import stage_llm
-from ks_util import DATA_DIR, get_price_day
+from ks_util import DATA_DIR, get_price_day, log_error
 from webapp.helpers import (
     MONTHLY_TAG_DESCRIPTIONS,
     SIGNAL_DESCRIPTIONS,
@@ -745,7 +748,8 @@ def csv_import_preview():
     return _render_csv_import_preview(token, tmp_dir, saved_paths)
 
 
-def _render_csv_import_preview(token: str, tmp_dir: str, saved_paths: List[str]):
+def _render_csv_import_preview(token: str, tmp_dir: str, saved_paths: List[str],
+                               bulk_summary: Optional[List[dict]] = None):
     """一時保存済みCSVから差分プレビュー画面を描画する。
 
     アップロード (csv_import_preview) と ~/Downloads 自動発見 (csv_import_quick)
@@ -799,6 +803,7 @@ def _render_csv_import_preview(token: str, tmp_dir: str, saved_paths: List[str])
         diffs=diffs,
         out_count=out_count,
         trade_idea_options=[t["name"] for t in trade_idea_master],
+        bulk_summary=bulk_summary,
     )
 
 
@@ -822,6 +827,12 @@ def csv_import_quick():
         flash(f"{place} に未取込のポートフォリオCSVは見つかりませんでした。", "info")
         return redirect(url_for("portfolio.dashboard"))
 
+    token, tmp_dir, saved_paths = _copy_to_import_tmp(found)
+    return _render_csv_import_preview(token, tmp_dir, saved_paths)
+
+
+def _copy_to_import_tmp(found: List[str]):
+    """見つけた保有CSVを一時ディレクトリへコピーし、(token, tmp_dir, コピー先) を返す。"""
     os.makedirs(PORTFOLIO_CSV_IMPORT_TMP_DIR, exist_ok=True)
     token = uuid.uuid4().hex
     tmp_dir = os.path.join(PORTFOLIO_CSV_IMPORT_TMP_DIR, token)
@@ -832,8 +843,141 @@ def csv_import_quick():
         path = os.path.join(tmp_dir, f"{i}_{os.path.basename(src)}")
         shutil.copy2(src, path)
         saved_paths.append(path)
+    return token, tmp_dir, saved_paths
 
-    return _render_csv_import_preview(token, tmp_dir, saved_paths)
+
+def _bulk_import_summary(trade_results: list, check: Optional[dict], check_error: str,
+                         today: str) -> List[dict]:
+    """一括取り込みの結果を、画面に出す行 ({"level": ok/warn/alert, "text"}) にする (issue #635)。
+
+    取得した時点と対象の範囲を明示し、今回取り直していない情報 (前回と同じ注文照会、
+    今回の CSV が無い保有ソース、注文を取らない SBI) は warn で区別する。
+    逆指値の詳細 (入れる値) は stop_orders.py check の報告と /portfolio-review が受け持つ。
+    """
+    lines = []
+    ok = [r for r in trade_results if r["stats"]]
+    if ok:
+        by_broker: dict = {}
+        for r in ok:
+            by_broker[r["broker"]] = by_broker.get(r["broker"], 0) + r["stats"]["imported"]
+        detail = " / ".join(f"{b} {n}" for b, n in sorted(by_broker.items()))
+        lines.append({"level": "ok", "text": f"約定: 新規 {sum(by_broker.values())} 件 ({detail})"})
+    elif not trade_results:
+        lines.append({"level": "ok", "text": "約定: 未取込の取引履歴CSVはありません"})
+    failed = [r["filename"] for r in trade_results if not r["stats"]]
+    if failed:
+        lines.append({"level": "alert", "text": "約定: 取り込めなかったCSV " + "、".join(failed)})
+
+    if check is None:
+        lines.append({"level": "alert", "text": f"逆指値の突き合わせに失敗しました: {check_error}"})
+        return lines
+    c = check["counts"]
+    cov = check["coverage_pct"]
+    leaks = c["missing"] + c["inactive_only"] + c["short"]
+    lines.append({"level": "alert" if leaks else "ok", "text": (
+        f"逆指値: カバー率 (金額) {f'{cov:.0f}%' if cov is not None else '-'} / "
+        f"逆指値なし {c['missing']}・無効だけ {c['inactive_only']}・株数不足 {c['short']}・"
+        f"確認済み {c['covered']}・未確認 {c['unconfirmed']} / 期限7日以内 {check['expiring']}")})
+    # ETF は戦略を持たない (record に入らない、#605) ので、毎回出る警告にしない
+    unknown = [x for x in check["strategy_unknown"] if not ps.is_etf_code(x["code_s"])]
+    if unknown:
+        names = "、".join(f"{x['code_s']} {x['stock_name']}".strip() for x in unknown)
+        lines.append({"level": "warn", "text": (
+            f"戦略が未設定でカバー率に入っていない玉 {len(unknown)} 件 ({names})。"
+            "差分プレビューで戦略を選んで反映すると対象になります")})
+
+    fetched = (check.get("fetched_at") or "").replace("T", " ")[:16]
+    if not check.get("source_file"):
+        lines.append({"level": "warn", "text": "注文照会: 取り込めていません (楽天の玉はすべて未確認)"})
+    elif check.get("order_reused"):
+        lines.append({"level": "warn", "text": (
+            f"注文照会: 前回取り込んだもの ({check['source_file']}、取得 {fetched}) をそのまま使いました。"
+            "取り直していないので、その後の取消・失効は反映されていません")})
+    elif fetched[:10] != today:
+        lines.append({"level": "warn", "text": f"注文照会: 今日のものではありません ({check['source_file']}、取得 {fetched})"})
+    else:
+        lines.append({"level": "ok", "text": f"注文照会: 楽天 {check['source_file']} (取得 {fetched})"})
+    lines.append({"level": "warn", "text": "SBI は注文照会を取り込まないため、SBI の玉は未確認です"})
+
+    basis = check.get("holdings_basis") or {}
+    fresh = [k for k, v in sorted(basis.items()) if v.startswith("未反映の CSV")]
+    stale = [f"{k} (前回取込 {v or 'なし'})" for k, v in sorted(basis.items()) if k not in fresh]
+    if fresh:
+        lines.append({"level": "ok", "text": "保有: 今回の CSV で突き合わせ " + "、".join(fresh)})
+    if stale:
+        lines.append({"level": "warn", "text": "保有: 今回取得なし " + "、".join(stale)})
+    return lines
+
+
+def _run_stop_order_check(search_dir: str, place: str):
+    """逆指値の突き合わせを回す。失敗しても保有の取り込みは止めない (エラー文言を返す)。"""
+    import stop_orders
+    try:
+        result, _ = stop_orders.run_check(True, search_dir=search_dir, place=place)
+        return result, ""
+    except Exception as e:  # noqa: BLE001 - CSV の形が変わっても保有・約定の取り込みは続ける
+        log_error(f"portfolio: 逆指値の突き合わせに失敗: {e}")
+        return None, str(e)
+
+
+_FLASH_BY_LEVEL = {"ok": "success", "warn": "warning", "alert": "error"}
+
+
+@portfolio_bp.route("/portfolio/csv-import/bulk", methods=["POST"])
+def csv_import_bulk():
+    """MBA の Downloads から約定・注文照会 (逆指値)・保有を一括で取り込む (issue #635)。
+
+    ダウンロードフォルダは1回だけ写し、約定 → 逆指値の突き合わせ → 保有の差分プレビューの順に進む。
+    逆指値は保有を反映する前に回すが、今回の残高 CSV を position に重ねて判定する
+    (stop_orders.current_holdings)。保有の「この内容で反映」は押さない (戦略・振り返りを書くため)。
+    保有の CSV が無ければ、サマリーを出して /portfolio へ戻る。
+    """
+    from webapp.routes.trade_history import import_unimported_trade_csvs
+
+    try:
+        search_dir, place = csv_import.quick_import_source()
+    except csv_import.QuickImportSourceError as e:
+        flash(f"MBA のダウンロードフォルダに接続できませんでした (MBA のスリープ・リモートログインを確認): {e}", "error")
+        return redirect(url_for("portfolio.dashboard"))
+    trade_results = import_unimported_trade_csvs(search_dir)
+    check, check_error = _run_stop_order_check(search_dir, place)
+    summary = _bulk_import_summary(trade_results, check, check_error,
+                                   datetime.datetime.now(ps.JST).date().isoformat())
+
+    found = csv_import.find_unimported_csvs(search_dir)
+    if not found:
+        summary.append({"level": "ok", "text": f"保有: {place} に未取込の保有CSVはありません"})
+        for line in summary:
+            flash(line["text"], _FLASH_BY_LEVEL[line["level"]])
+        return redirect(url_for("portfolio.dashboard"))
+    token, tmp_dir, saved_paths = _copy_to_import_tmp(found)
+    return _render_csv_import_preview(token, tmp_dir, saved_paths, bulk_summary=summary)
+
+
+@portfolio_bp.route("/portfolio/stop-orders/import", methods=["POST"])
+def stop_orders_import():
+    """手で選んだ楽天の注文照会 CSV で逆指値を突き合わせる (issue #635、例外時・過去 CSV 用)。
+
+    保有は DB の position (保有 CSV は渡さない)。取得時刻はアップロードしたファイルの
+    保存時刻になる (ブラウザはファイルの更新日時を送らない)。
+    """
+    import tempfile
+    import stop_orders
+
+    f = request.files.get("csv_file")
+    name = os.path.basename((f.filename if f else "") or "")
+    if not f or not fnmatch(name, stop_orders.ORDER_CSV_GLOB):
+        flash(f"楽天の注文照会 CSV ({stop_orders.ORDER_CSV_GLOB}) を選んでください", "error")
+        return redirect(url_for("portfolio.dashboard"))
+    with tempfile.TemporaryDirectory() as tmp:
+        f.save(os.path.join(tmp, name))
+        check, check_error = _run_stop_order_check(tmp, "選んだファイル")
+    today = datetime.datetime.now(ps.JST).date().isoformat()
+    for line in _bulk_import_summary([], check, check_error, today):
+        if line["text"].startswith("約定"):
+            continue  # 約定は取り込んでいない
+        flash(line["text"], _FLASH_BY_LEVEL[line["level"]])
+    return redirect(url_for("portfolio.dashboard"))
 
 
 @portfolio_bp.route("/portfolio/csv-import/cancel", methods=["POST"])

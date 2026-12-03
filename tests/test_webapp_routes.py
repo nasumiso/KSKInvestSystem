@@ -2254,6 +2254,98 @@ class TestPortfolioCsvImport:
 
 
 # ==================================================
+# /portfolio/csv-import/bulk (issue #635)
+# ==================================================
+class TestPortfolioBulkImport:
+    """約定・注文照会 (逆指値)・保有の一括取り込み"""
+
+    # 保有CSV取込と同じ隔離環境を使う (継承すると親のテストが二重に走る)
+    csv_import_app = TestPortfolioCsvImport.csv_import_app
+    _csv_bytes = TestPortfolioCsvImport._csv_bytes
+
+    ORDER_HEADER = ["注文番号", "状況(逆指値)", "銘柄コード・市場", "取引", "売買", "口座",
+                    "逆指値条件", "注文数量[株/口]", "約定数量[株/口]"]
+
+    @pytest.fixture
+    def downloads(self, csv_import_app, tmp_path, monkeypatch):
+        import stop_orders
+        import webapp.routes.portfolio as portfolio_routes
+        d = tmp_path / "Downloads"
+        d.mkdir()
+        monkeypatch.setattr(portfolio_routes.csv_import, "quick_import_source",
+                            lambda *a, **k: (str(d), "テストのDownloads"))
+        monkeypatch.setattr("webapp.routes.trade_history.TRADE_HISTORY_DIR", str(tmp_path / "trade_history"))
+        monkeypatch.setattr(stop_orders, "STOP_ORDERS_DIR", str(tmp_path / "stop_orders"))
+        # 約定 (楽天) と、6501 の現物に逆指値が入った注文照会
+        header = ",".join(["約定日"] + ["c%d" % i for i in range(1, 28)])
+        row = ["0"] * 28
+        row[0], row[2], row[6], row[7], row[10], row[11], row[16] = \
+            "2026/12/01", "6501", "現物", "買付", "100", "4750", "-475000"
+        (d / "tradehistory(JP)_20261203.csv").write_bytes((header + "\n" + ",".join(row) + "\n").encode("shift_jis"))
+        (d / "stockorder(JP)_20261203.csv").write_bytes(self._csv_bytes([
+            self.ORDER_HEADER,
+            ["1", "待機中", "6501 東証", "現物", "売付", "特定",
+             "市場価格が4,300円以下なら成行で執行(期間指定2027/01/14)", "100", "0"],
+        ]))
+        self._app = csv_import_app
+        return d
+
+    def _holdings_csv(self, d):
+        (d / "assetbalance(JP)_20261203_090000.csv").write_bytes(self._csv_bytes([
+            ["■ 保有商品詳細 (すべて）"],
+            ["種別", "銘柄コード・ティッカー", "銘柄", "口座", "保有数量", "［単位］", "平均取得価額", "［単位］"],
+            ["国内株式", "6501", "日立", "特定", "100", "株", "4750", "円"],
+        ]))
+
+    @pytest.mark.parametrize("with_holdings", [True, False])
+    def test_bulk_import_imports_fills_and_checks_stop_orders(self, downloads, tmp_path, with_holdings):
+        """約定を取り込み、逆指値を突き合わせ、保有があれば差分プレビュー (反映はしない)、無ければ一覧へ戻る。"""
+        import portfolio_shelve as ps
+        if with_holdings:
+            self._holdings_csv(downloads)
+        client = self._app.test_client()
+
+        resp = client.post("/portfolio/csv-import/bulk", follow_redirects=True)
+        html = resp.data.decode()
+
+        assert len(ps.list_fills("6501")) == 1
+        assert (tmp_path / "stop_orders" / "latest.json").exists()
+        assert "約定: 新規 1 件 (楽天 1)" in html
+        assert "注文照会: 楽天 stockorder(JP)_20261203.csv" in html
+        assert "SBI の玉は未確認" in html
+        if with_holdings:
+            assert 'action="/portfolio/csv-import/apply"' in html
+            # 保有反映前でも、今回の残高 CSV で突き合わせる
+            assert "保有: 今回の CSV で突き合わせ 楽天/現物" in html
+            assert ps.compute_merged_qty("6501") == 0
+        else:
+            assert "未取込の保有CSVはありません" in html
+
+    def test_bulk_import_warns_when_order_csv_is_not_refetched(self, downloads):
+        """Downloads に残った前回の注文照会を読み直しただけなら、取り直していないと出す。"""
+        client = self._app.test_client()
+        client.post("/portfolio/csv-import/bulk", follow_redirects=True)
+
+        html = client.post("/portfolio/csv-import/bulk", follow_redirects=True).data.decode()
+
+        assert "前回取り込んだもの (stockorder(JP)_20261203.csv" in html
+
+    @pytest.mark.parametrize("filename, ok", [
+        ("stockorder(JP)_20261203.csv", True),
+        ("SaveFile.csv", False),
+    ])
+    def test_manual_stop_orders_import(self, downloads, tmp_path, filename, ok):
+        """▾ の注文照会: 楽天の注文照会の名前のものだけ取り込んで突き合わせる。"""
+        data = {"csv_file": (io.BytesIO((downloads / "stockorder(JP)_20261203.csv").read_bytes()), filename)}
+        html = self._app.test_client().post(
+            "/portfolio/stop-orders/import", data=data,
+            content_type="multipart/form-data", follow_redirects=True).data.decode()
+
+        assert (tmp_path / "stop_orders" / "latest.json").exists() is ok
+        assert ("逆指値: カバー率" in html) is ok
+
+
+# ==================================================
 # /portfolio/themes (issue #282)
 # ==================================================
 class TestPortfolioThemes:

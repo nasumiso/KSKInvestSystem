@@ -177,11 +177,15 @@ def import_latest(search_dir: str) -> Optional[Dict[str, Any]]:
                 "imported_at": datetime.datetime.now().isoformat(timespec="seconds"), **parsed}
     raw_dir = os.path.join(STOP_ORDERS_DIR, "raw")
     os.makedirs(raw_dir, exist_ok=True)
-    shutil.copy2(path, os.path.join(raw_dir, f"{mtime:%Y%m%d_%H%M%S}_{os.path.basename(path)}"))
+    raw_path = os.path.join(raw_dir, f"{mtime:%Y%m%d_%H%M%S}_{os.path.basename(path)}")
+    # 同じ原本が既にある = Downloads に残った前回の CSV を読み直しただけ (今回は取り直せていない)
+    reused = os.path.exists(raw_path)
+    shutil.copy2(path, raw_path)
     _write_json(os.path.join(STOP_ORDERS_DIR, "latest.json"), snapshot)
     log_print(f"stop_orders: {snapshot['source_file']} を取り込みました "
               f"(逆指値 {len(parsed['orders'])} 件、読めない条件 {len(parsed['unparsed'])} 件)")
-    return snapshot
+    # reused は latest.json に残さない (次の突き合わせでは意味が変わるため)。呼び出し側の表示用
+    return {**snapshot, "reused": reused}
 
 
 def _write_json(path: str, data: Any) -> None:
@@ -483,15 +487,26 @@ def load_lines(codes: Iterable[str]) -> Tuple[Dict[Tuple[str, str], Dict[str, An
     return lines, kind_strategies
 
 
-def run_check(do_import: bool) -> Tuple[Dict[str, Any], Dict[str, str]]:
+def run_check(do_import: bool, search_dir: Optional[str] = None,
+              place: str = "") -> Tuple[Dict[str, Any], Dict[str, str]]:
+    """突き合わせて last_check.json・history.jsonl に残す。
+
+    search_dir を渡されたら、ダウンロードフォルダを写し直さずにそこを使う (WebApp の
+    一括取り込みが約定・保有と同じ写しを使うため、#635)。result["order_reused"] は、
+    今回の注文照会が取り直したものでない (前回と同じ CSV か、CSV が無く前回の取り込みを使った) こと。
+    """
     import import_portfolio_csv as ipc
     import portfolio_shelve as ps
 
-    search_dir, place = ipc.quick_import_source()
+    if search_dir is None:
+        search_dir, place = ipc.quick_import_source()
     snapshot = load_json("latest.json")
+    reused = True
     if do_import:
-        snapshot = import_latest(search_dir) or snapshot
-        if snapshot is None:
+        imported = import_latest(search_dir)
+        if imported is not None:
+            snapshot, reused = imported, imported["reused"]
+        elif snapshot is None:
             log_warning(f"stop_orders: {place} に注文照会 CSV ({ORDER_CSV_GLOB}) がありません")
     holdings, basis = current_holdings(search_dir)
     codes = {h["code_s"] for h in holdings}
@@ -503,7 +518,7 @@ def run_check(do_import: bool) -> Tuple[Dict[str, Any], Dict[str, str]]:
     _write_json(os.path.join(STOP_ORDERS_DIR, "last_check.json"), result)
     if snapshot is not None:
         append_history(result)
-    return result, basis
+    return {**result, "order_reused": reused}, basis
 
 
 def main(argv: Optional[List[str]] = None) -> int:

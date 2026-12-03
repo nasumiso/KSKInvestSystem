@@ -4,6 +4,25 @@
 
 <h2>ポートフォリオCSV取込 — 差分プレビュー</h2>
 
+{# issue #635: 一括取込のとき、約定・逆指値・取得時点のサマリーを先に出す。約定の取込結果などの flash も並べる #}
+{% if bulk_summary %}
+<div style="margin-bottom:1em;padding:0.6em 1em;border:1px solid #d8dee6;border-radius:4px;background:#f9fafb;font-size:0.88em;">
+  <strong>一括取込の結果</strong>
+  <ul style="margin:0.3em 0 0;padding-left:1.2em;">
+    {% for line in bulk_summary %}
+    <li style="margin:0.15em 0;{% if line.level == 'alert' %}color:#c00;font-weight:bold;{% elif line.level == 'warn' %}color:#a07000;{% endif %}">{{ line.text }}</li>
+    {% endfor %}
+  </ul>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+  <ul style="margin:0.3em 0 0;padding-left:1.2em;color:#666;font-size:0.92em;">
+    {% for category, message in messages %}<li style="{% if category == 'error' %}color:#c00;{% endif %}">{{ message }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% endwith %}
+</div>
+{% endif %}
+
 <p style="color:#666;font-size:0.9em;">
   基準日: {{ as_of }} /
   今回取込:
