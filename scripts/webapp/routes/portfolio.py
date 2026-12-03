@@ -10,6 +10,7 @@ POST /portfolio/<code_s>/memo                    : memo 部分更新 (issue #175
 POST /portfolio/csv-import/preview               : ポートフォリオCSV差分プレビュー (issue #397 Phase3)
 POST /portfolio/csv-import/quick                 : ダウンロードフォルダ (MBA または ~/Downloads) から未取込CSVを自動発見してプレビュー
 POST /portfolio/csv-import/bulk                  : 約定・注文照会 (逆指値)・保有をまとめて取り込み、保有の差分プレビューへ (issue #635)
+POST /portfolio/csv-import/fetch                 : MBA の Playwright で証券会社の CSV を落としてから一括取り込み (issue #636)
 POST /portfolio/stop-orders/import               : 注文照会 CSV を手で選んで逆指値を突き合わせる (issue #635)
 POST /portfolio/csv-import/apply                 : ポートフォリオCSV反映
 
@@ -932,6 +933,40 @@ def csv_import_bulk():
     (stop_orders.current_holdings)。保有の「この内容で反映」は押さない (戦略・振り返りを書くため)。
     保有の CSV が無ければ、サマリーを出して /portfolio へ戻る。
     """
+    return _bulk_import([])
+
+
+@portfolio_bp.route("/portfolio/csv-import/fetch", methods=["POST"])
+def csv_import_fetch():
+    """MBA の Playwright で楽天 (sbi=1 なら SBI も) の CSV を落とし、一括取込に進む (issue #636)。
+
+    ログインは人が MBA の画面で行うので、取得が終わるまで (数分) 応答を返さない。
+    途中の段で失敗しても、落とせた分は一括取込で拾い、失敗した段をサマリーの先頭に出す。
+    """
+    import broker_fetch
+
+    sbi = request.form.get("sbi") == "1"
+    try:
+        fetched = broker_fetch.fetch_on_mba(sbi)
+    except broker_fetch.BrokerFetchError as e:
+        flash(f"MBA で CSV の自動取得を起動できませんでした (MBA のスリープ・リモートログインを確認、"
+              f"▾ のクイック一括取込・手動選択も使えます): {e}", "error")
+        return redirect(url_for("portfolio.dashboard"))
+    files = "、".join(fetched["files"]) or "なし"
+    if fetched["ok"]:
+        lead = [{"level": "ok", "text": f"自動取得: {len(fetched['files'])} ファイル ({files})"}]
+    else:
+        lead = [{"level": "alert", "text": (
+            f"自動取得が「{fetched['failed_step']}」で止まりました ({fetched['error']})。"
+            f"落とせたファイル: {files}。足りない分は証券会社の画面か /broker-csv で落とし、クイック一括取込を押してください")}]
+        if not fetched["files"]:
+            flash(lead[0]["text"], "error")
+            return redirect(url_for("portfolio.dashboard"))
+    return _bulk_import(lead)
+
+
+def _bulk_import(lead: List[dict]):
+    """一括取込の本体。lead はサマリーの先頭に置く行 (自動取得の結果)。"""
     from webapp.routes.trade_history import import_unimported_trade_csvs
 
     try:
@@ -941,8 +976,8 @@ def csv_import_bulk():
         return redirect(url_for("portfolio.dashboard"))
     trade_results = import_unimported_trade_csvs(search_dir)
     check, check_error = _run_stop_order_check(search_dir, place)
-    summary = _bulk_import_summary(trade_results, check, check_error,
-                                   datetime.datetime.now(ps.JST).date().isoformat())
+    summary = lead + _bulk_import_summary(trade_results, check, check_error,
+                                          datetime.datetime.now(ps.JST).date().isoformat())
 
     found = csv_import.find_unimported_csvs(search_dir)
     if not found:

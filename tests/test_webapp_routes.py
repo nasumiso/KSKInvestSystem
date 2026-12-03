@@ -2345,6 +2345,29 @@ class TestPortfolioBulkImport:
         assert ("逆指値: カバー率" in html) is ok
 
 
+    @pytest.mark.parametrize("fetched, expected", [
+        ({"ok": True, "files": ["assetbalance(JP)_20261203_090000.csv"], "failed_step": None, "error": None},
+         "自動取得: 1 ファイル"),
+        ({"ok": False, "files": ["assetbalance(JP)_20261203_090000.csv"], "failed_step": "楽天: 注文照会",
+          "error": "Timeout"}, "自動取得が「楽天: 注文照会」で止まりました"),
+        ({"ok": False, "files": [], "failed_step": "楽天: ログイン待ち", "error": "Timeout"},
+         "自動取得が「楽天: ログイン待ち」で止まりました"),
+    ])
+    def test_fetch_then_bulk_import(self, downloads, monkeypatch, fetched, expected):
+        """取得の結果をサマリーの先頭に出し、落とせた分があれば差分プレビューへ、無ければ一覧へ戻る。"""
+        import broker_fetch
+        self._holdings_csv(downloads)
+        calls = []
+        monkeypatch.setattr(broker_fetch, "fetch_on_mba", lambda sbi: calls.append(sbi) or fetched)
+
+        html = self._app.test_client().post(
+            "/portfolio/csv-import/fetch", data={"sbi": "1"}, follow_redirects=True).data.decode()
+
+        assert calls == [True]
+        assert expected in html
+        assert ('action="/portfolio/csv-import/apply"' in html) is bool(fetched["files"])  # issue #636
+
+
 # ==================================================
 # /portfolio/themes (issue #282)
 # ==================================================
