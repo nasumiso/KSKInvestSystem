@@ -6,8 +6,8 @@ MBA で動く。運用機の WebApp の「楽天CSV取込」が SSH 越しに起
 画面が変わって壊れた日はそちらを手で回してしのぐ。
 
 線引き:
-- ログイン (ID・パスワード・2段階認証) は人が MBA の画面で行う。認証情報は扱わない。
-  ブラウザは毎回まっさらなプロファイルで開き、cookie も残さない
+- ログイン (パスキーの Touch ID、または ID・パスワード・2段階認証) は人が MBA の画面で行う。認証情報は扱わない。
+  ブラウザ (MBA の Google Chrome) は毎回まっさらなプロファイルで開き、cookie も残さない
 - 押すのは下の手順に書いた一覧・タブ・表示・CSV 保存だけ。注文・訂正・取消・振替・設定の画面には入らない
 
 結果は標準出力の最後の行に JSON で出す:
@@ -80,29 +80,36 @@ class _Fetcher:
         page.goto(RAKUTEN_TOP)
         page.wait_for_url(RAKUTEN_HOME_URL, timeout=LOGIN_TIMEOUT_SEC * 1000)
 
+        # CSV・表示のボタンはどれも文字の無い画像なので、押したときに呼ぶ関数 (onclick) で探す (2026-12-04 に実画面で確認)
         self.step = "楽天: 保有商品一覧"
         self.link("保有商品一覧").click()
         self.link("すべて").click()
-        self.save(lambda: page.get_by_text("CSVで保存", exact=True).first.click())
+        # 評価額などを表示のあとに裏で読み込む。終わる前に押すと警告が出てダウンロードが始まらない
+        page.wait_for_function(
+            "() => typeof asyncExecFlg1 !== 'undefined' && !(asyncExecFlg1 || asyncExecFlg2 || asyncExecFlg3"
+            " || asyncExecFlg4 || asyncFailFlg1 || asyncFailFlg2 || asyncFailFlg3 || asyncBeforeInitFlg)")
+        self.save(lambda: page.locator("a[onclick*='csvOutput']").first.click())
 
         self.step = "楽天: 信用建玉一覧"
         self.link("信用建玉一覧").click()
         self.save(lambda: page.get_by_text("CSV保存", exact=True).first.click())
 
+        # 建玉の画面から取引履歴へ直接進む (注文照会の画面には「口座管理」のリンクが無いので、この順にする)
         self.step = "楽天: 取引履歴"
-        self.link("口座管理").click()
         self.link("取引履歴").click()
         page.select_option("select[name=termCd]", "1M")
-        self.save(lambda: page.get_by_text("CSV形式で保存", exact=True).first.click())
+        page.locator("input[type=image][src*='btn_display']").first.click()
+        page.wait_for_load_state()
+        self.save(lambda: page.locator("input[onclick*='linkCsvDownload']").first.click())
 
         self.step = "楽天: 注文照会"
         self.link("国内株式").click()
         self.link("現物‐注文照会").click()
         # 注文種類の初期値は「現物のみ」。信用の逆指値も出すため「すべて」にして表示し直す
         page.select_option("select[name=orderClass]", "A")
-        page.get_by_role("button", name="表示する").first.click()
+        page.locator("input[onclick*='clickSearch']").first.click()
         page.wait_for_load_state()
-        self.save(lambda: page.get_by_text("CSVで保存", exact=True).first.click())
+        self.save(lambda: page.locator("a[onclick*='csvDownLoad']").first.click())
 
     def sbi(self) -> None:
         """SBI: 保有証券・信用建玉・取引履歴 (期間は初期値の1ヶ月)。口座管理のタブは画像なので alt で探す。"""
@@ -128,12 +135,26 @@ class _Fetcher:
         self.save(lambda: page.get_by_text("CSVダウンロード").first.click())
 
 
-def fetch(sbi: bool, downloads_dir: str = DOWNLOADS_DIR) -> Dict[str, Any]:
-    """画面ありのブラウザを開き、ログインを待って CSV を落とす。途中で失敗しても落とせた分は残す。"""
+# --debug のとき、止まった後にブラウザを開いたまま待つ時間 (秒) と、外からつなぐポート (MBA の中だけ)
+DEBUG_HOLD_SEC = 15 * 60
+DEBUG_PORT = 9222
+
+
+def fetch(sbi: bool, downloads_dir: str = DOWNLOADS_DIR, debug: bool = False) -> Dict[str, Any]:
+    """画面ありのブラウザを開き、ログインを待って CSV を落とす。途中で失敗しても落とせた分は残す。
+
+    debug: セレクタを直すとき用。Chrome のデバッグ用ポートを開け、止まったらブラウザを閉じずに
+    DEBUG_HOLD_SEC 待つ (その間に connect_over_cdp でつないでページの作りを調べる。ログインし直さずに済む)。
+    """
+    import time
+
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False)
+        # 付属の Chromium ではなく MBA の Google Chrome を使う。付属のものは Mac のパスキー (Touch ID) を
+        # 使えず、楽天のパスキーでのログインが通らないため。プロファイルはまっさらのまま (cookie も残さない)
+        args = [f"--remote-debugging-port={DEBUG_PORT}"] if debug else []
+        browser = p.chromium.launch(channel="chrome", headless=False, args=args)
         context = browser.new_context(accept_downloads=True)
         context.set_default_timeout(STEP_TIMEOUT_MS)
         fetcher = _Fetcher(context.new_page(), downloads_dir)
@@ -144,8 +165,15 @@ def fetch(sbi: bool, downloads_dir: str = DOWNLOADS_DIR) -> Dict[str, Any]:
                 fetcher.sbi()
             return {"ok": True, "files": fetcher.files, "failed_step": None, "error": None}
         except Exception as e:  # noqa: BLE001 - どの段で止まったかを返し、落とせた分は取り込ませる
-            return {"ok": False, "files": fetcher.files, "failed_step": fetcher.step,
-                    "error": str(e).splitlines()[0][:200] if str(e) else type(e).__name__}
+            result = {"ok": False, "files": fetcher.files, "failed_step": fetcher.step,
+                      "error": str(e).splitlines()[0][:200] if str(e) else type(e).__name__}
+            if debug:
+                sys.stderr.write(json.dumps(result, ensure_ascii=False) + "\n")
+                sys.stderr.write(f"--debug: ブラウザを {DEBUG_HOLD_SEC // 60} 分開いたままにします "
+                                 f"(http://127.0.0.1:{DEBUG_PORT} でつなげます)\n")
+                sys.stderr.flush()
+                time.sleep(DEBUG_HOLD_SEC)
+            return result
         finally:
             browser.close()
 
@@ -178,8 +206,10 @@ def fetch_on_mba(sbi: bool) -> Dict[str, Any]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="証券会社の CSV を Playwright で落とす (issue #636)")
     parser.add_argument("--sbi", action="store_true", help="SBI も取る (楽天の後)")
+    parser.add_argument("--debug", action="store_true",
+                        help="セレクタを直すとき用。止まったらブラウザを開いたまま待ち、外からつなげるようにする")
     args = parser.parse_args(argv)
-    result = fetch(args.sbi)
+    result = fetch(args.sbi, debug=args.debug)
     # WebApp が最後の行を JSON として読む。ログ (ks_util) は使わず、この1行だけを出す
     sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0 if result["ok"] else 1
