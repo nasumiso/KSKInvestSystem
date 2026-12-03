@@ -19,3 +19,5 @@ pypdf==6.16.2
 pdfplumber==0.11.11
 # ステージの LLM 読み取り (stage_llm.py) が週足チャートを描く
 matplotlib>=3.8
+# 証券会社 CSV の自動取得 (broker_fetch.py、#636)。MBA でだけ使う。ブラウザは別に playwright install chromium で入れる
+playwright==1.63.0
