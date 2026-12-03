@@ -895,7 +895,8 @@ def _bulk_import_summary(trade_results: list, check: Optional[dict], check_error
         lines.append({"level": "warn", "text": (
             f"注文照会: 前回取り込んだもの ({check['source_file']}、取得 {fetched}) をそのまま使いました。"
             "取り直していないので、その後の取消・失効は反映されていません")})
-    elif fetched[:10] != today:
+    # 取得時刻はファイルの更新時刻で、動いている機械の時刻帯で出ている。「今日」も同じ基準 (突き合わせの日付) で比べる
+    elif fetched[:10] != check.get("date", today):
         lines.append({"level": "warn", "text": f"注文照会: 今日のものではありません ({check['source_file']}、取得 {fetched})"})
     else:
         lines.append({"level": "ok", "text": f"注文照会: 楽天 {check['source_file']} (取得 {fetched})"})
