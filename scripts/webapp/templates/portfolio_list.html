@@ -273,6 +273,20 @@
   .csv-import-menu button { width: auto; margin: 0; font-size: 0.85em; padding: 0.3em 0.8em; white-space: nowrap; }
   .csv-import-menu span { font-size: 0.75em; color: #888; flex-basis: 100%; }
   .csv-import-menu input[type=file] { font-size: 0.78em; flex: 1 1 14em; min-width: 0; }
+  /* issue #635: [クイック一括取込][▾] のスプリットボタン */
+  .csv-import-split { display: flex; align-items: stretch; }
+  .csv-import-split .csv-import-menu { display: flex; }
+  .csv-import-split > form { margin: 0; }
+  .csv-import-split > form > button {
+    width: auto; margin: 0; padding: 0.3em 0.8em; font-size: 0.85em; white-space: nowrap;
+    border-top-right-radius: 0; border-bottom-right-radius: 0;
+  }
+  .csv-import-split .csv-import-menu > summary {
+    display: flex; align-items: center;
+    border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; padding: 0 0.5em;
+  }
+  .csv-import-split .csv-import-menu > summary[role="button"]::after { display: none; }
+  .csv-import-menu strong { font-size: 0.8em; flex-basis: 100%; }
 </style>
 <div class="dashboard-header">
   <h2 style="margin:0;">保有銘柄ダッシュボード</h2>
@@ -281,22 +295,38 @@
        class="dashboard-header-link"
        title="セクター別 RSスコア サマリー">📊 セクターサマリー</a>
 
-    {# issue #397: CSV取込の主導線。クイック取り込み (Downloads 自動発見) とファイル選択の2択 #}
-    <details class="csv-import-menu">
-      <summary role="button" class="outline" title="楽天/SBI のポートフォリオCSVを取込み、保有株数・ステータスを同期">CSV取り込み</summary>
-      <div>
-        <form method="post" action="{{ url_for('portfolio.csv_import_quick') }}">
-          <button type="submit">クイック取り込み</button>
-          <span>ダウンロードフォルダから未取込のCSVを自動で探します</span>
-        </form>
-        {# ファイルを選んだ時点で送信する (選択後にもう1クリックさせない) #}
-        <form method="post" action="{{ url_for('portfolio.csv_import_preview') }}" enctype="multipart/form-data"
-              onchange="this.submit();">
-          <input type="file" name="csv_files" accept=".csv" multiple required>
-          <span>選ぶとそのままプレビューへ進みます</span>
-        </form>
-      </div>
-    </details>
+    {# issue #635: CSV取込の主導線。主ボタンで約定・注文照会 (逆指値)・保有を一括取込、▾ に手動のファイル選択 #}
+    <div class="csv-import-split">
+      <form method="post" action="{{ url_for('portfolio.csv_import_bulk') }}"
+            onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = '取込中…';">
+        <button type="submit" class="outline"
+                title="MBA のダウンロードフォルダから、未取込の約定・注文照会 (逆指値)・保有の CSV をまとめて取り込みます (保有は差分プレビューで止まります)">クイック一括取込</button>
+      </form>
+      <details class="csv-import-menu">
+        <summary role="button" class="outline" title="ファイルを選んで取り込む">▾</summary>
+        <div>
+          {# ファイルを選んだ時点で送信する (選択後にもう1クリックさせない) #}
+          <form method="post" action="{{ url_for('portfolio.csv_import_preview') }}" enctype="multipart/form-data"
+                onchange="this.submit();">
+            <strong>保有</strong>
+            <input type="file" name="csv_files" accept=".csv" multiple required>
+            <span>楽天/SBI の残高CSV。選ぶとそのまま差分プレビューへ進みます</span>
+          </form>
+          <form method="post" action="{{ url_for('trade_history.import_trade_csv') }}" enctype="multipart/form-data"
+                onchange="this.submit();">
+            <strong>約定</strong>
+            <input type="file" name="csv_files" accept=".csv" multiple required>
+            <span>取引履歴CSV。取り込んだら売買履歴へ移ります</span>
+          </form>
+          <form method="post" action="{{ url_for('portfolio.stop_orders_import') }}" enctype="multipart/form-data"
+                onchange="this.submit();">
+            <strong>注文照会</strong>
+            <input type="file" name="csv_file" accept=".csv" required>
+            <span>楽天の stockorder(JP)_*.csv。逆指値を突き合わせます</span>
+          </form>
+        </div>
+      </details>
+    </div>
     <button type="button" id="toggle-manage-mode">管理</button>
 
   </div>
@@ -307,7 +337,7 @@
 {% with messages = get_flashed_messages(with_categories=true) %}
 {% if messages %}
   {% for category, message in messages %}
-  <div style="padding:0.5em 1em;margin-bottom:1em;border-radius:4px;font-size:0.9em;{% if category == 'error' %}background:#ffeaea;color:#c00;border:1px solid #fcc;{% else %}background:#eaffea;color:#060;border:1px solid #cfc;{% endif %}">{% if category == 'html_info' %}{{ message|safe }}{% else %}{{ message }}{% endif %}</div>
+  <div style="padding:0.5em 1em;margin-bottom:1em;border-radius:4px;font-size:0.9em;{% if category == 'error' %}background:#ffeaea;color:#c00;border:1px solid #fcc;{% elif category == 'warning' %}background:#fff8e0;color:#a07000;border:1px solid #ecd07a;{% else %}background:#eaffea;color:#060;border:1px solid #cfc;{% endif %}">{% if category == 'html_info' %}{{ message|safe }}{% else %}{{ message }}{% endif %}</div>
   {% endfor %}
 {% endif %}
 {% endwith %}

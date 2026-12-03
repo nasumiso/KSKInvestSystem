@@ -475,22 +475,30 @@ def import_trade_csv_quick():
     except csv_import.QuickImportSourceError as e:
         flash(f"MBA のダウンロードフォルダに接続できませんでした (MBA のスリープ・リモートログインを確認): {e}", "error")
         return redirect(url_for("trade_history.trade_history"))
-    _record_redownloaded_trade_csvs(search_dir)
-    found = _find_unimported_trade_csvs(search_dir)
-    if not found:
+    if not import_unimported_trade_csvs(search_dir):
         flash(f"{place} に未取込の取引履歴CSVは見つかりませんでした。", "info")
-        return redirect(url_for("trade_history.trade_history"))
+    return redirect(url_for("trade_history.trade_history"))
 
+
+def import_unimported_trade_csvs(search_dir: str) -> list:
+    """search_dir の未取込の取引履歴CSVを取り込み、ファイルごとの結果を返す。
+
+    クイック取り込みと /portfolio の一括取り込み (#635) の共通部。flash も出す。
+    Returns: [{"filename", "broker", "stats"}] (失敗したファイルは broker・stats が None)
+    """
+    _record_redownloaded_trade_csvs(search_dir)
+    results = []
     used_names = set()
-    for path in found:
+    for path in _find_unimported_trade_csvs(search_dir):
         filename = _dedupe_filename(_safe_csv_filename(os.path.basename(path)), used_names)
         used_names.add(filename)
         try:
-            _import_csv_path(path, filename)
+            broker, stats = _import_csv_path(path, filename) or (None, None)
         except Exception as e:  # noqa: BLE001 - 1ファイルの失敗で他を巻き込まない
             flash(f"取込中にエラーが発生しました ({filename}): {e}", "error")
-
-    return redirect(url_for("trade_history.trade_history"))
+            broker, stats = None, None
+        results.append({"filename": filename, "broker": broker, "stats": stats})
+    return results
 
 
 def _find_unimported_trade_csvs(search_dir: str) -> list:
@@ -607,15 +615,18 @@ def _csv_import_module(csv_path: str):
         return monex
     return None
 
-def _import_csv_path(csv_path: str, filename: str) -> None:
-    """判別済みまたはDownloads上のCSVを取り込み、原本を保存する。"""
+def _import_csv_path(csv_path: str, filename: str):
+    """判別済みまたはDownloads上のCSVを取り込み、原本を保存する。
+
+    Returns: (証券会社名, 取込件数の dict)。認識できなければ None。
+    """
     module = _csv_import_module(csv_path)
     if module is None:
         flash(
             f"楽天/SBI/マネックス の取引履歴CSVとして認識できませんでした: {filename}",
             "error",
         )
-        return
+        return None
 
     stats = module.import_csv_to_fills(csv_path)
 
@@ -629,6 +640,7 @@ def _import_csv_path(csv_path: str, filename: str) -> None:
         f"対象外 {stats['skipped_invalid']} 件",
         "success",
     )
+    return module.BROKER, stats
 
 
 @trade_history_bp.route("/trade-history/fill-memo", methods=["POST"])
