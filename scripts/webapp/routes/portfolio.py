@@ -15,8 +15,6 @@ POST /portfolio/stop-orders/import               : 注文照会 CSV を手で選
 POST /portfolio/csv-import/apply                 : ポートフォリオCSV反映
 
 portfolio_shelve のレコードに stocks_shelve から指標を補完して表示する。
-書き込み API は txt 関連の状態を変えるもの (add/transition/bulk-exclude/bulk-transition) のみ
-末尾で sync_to_my_watch_list_txt() を呼ぶ。memo 更新は txt 内容に影響しないため同期不要。
 
 issue #215: ページング/ソートを廃止し、status は単一選択化、セクター select を追加。
 セクター指定時は status 無視で全銘柄から該当するセクターだけを抽出する。
@@ -188,17 +186,6 @@ def _allowed_transitions_from(current: str) -> list[tuple[str, str]]:
     else:
         pairs.sort(key=lambda x: x[1])
     return pairs
-
-
-def _sync_txt_safely() -> None:
-    """shelve→txt 同期を try/except で囲んで失敗してもハンドラを止めない。
-
-    IO エラー時は flash で通知。shelve 更新は既に成功済みなので 200 系で返す。
-    """
-    try:
-        ps.sync_to_my_watch_list_txt()
-    except Exception as e:
-        flash(f"my_watch_list.txt 同期に失敗: {e}", "error")
 
 
 @portfolio_bp.route("/portfolio/margin-baseline", methods=["POST"])
@@ -1074,7 +1061,6 @@ def csv_import_apply():
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    _sync_txt_safely()
     rakuten = result.get("margin_baseline", {}).get("楽天")
     if rakuten:  # (all) 版から楽天の保証金率を出した結果 (issue #605)
         if "rate_pct" in rakuten:
@@ -1126,7 +1112,6 @@ def bulk_exclude():
             failures.append(f"{normalized}: 未登録または既に除外済み")
 
     if success:
-        _sync_txt_safely()
         flash(f"{len(success)} 件をユニバースから除外しました ({', '.join(success)})", "info")
     if failures:
         flash("除外できなかったコードがあります: " + " / ".join(failures), "error")
@@ -1192,7 +1177,6 @@ def bulk_transition():
             success.append(normalized)
 
     if success:
-        _sync_txt_safely()
         new_label = STATUS_VALUE_TO_LABEL.get(new_status, new_status)
         flash(f"{len(success)} 件のステータスを {new_label} に変更しました ({', '.join(success)})", "info")
     if unchanged:
@@ -1273,7 +1257,6 @@ def transition(code_s: str):
         flash(str(e), "error")
         return _redirect_with_return_query(code_s=code_s)
 
-    _sync_txt_safely()
     normalized = ps.normalize_code_s(code_s)
     old_label = STATUS_VALUE_TO_LABEL.get(old_status, old_status)
     new_label = STATUS_VALUE_TO_LABEL.get(new_status, new_status)
@@ -1464,7 +1447,6 @@ def add():
         flash(str(e), "error")
         return _redirect_with_return_query(default_status_query="watch", code_s=normalized)
 
-    _sync_txt_safely()
     name_for_flash = resolve_stock_name(normalized)
     if is_revival:
         flash(f"{normalized} {name_for_flash} をユニバースに復活しました".rstrip(), "info")
@@ -1541,7 +1523,6 @@ def set_status():
         flash(str(e), "error")
         return _redirect_with_return_query()
 
-    _sync_txt_safely()
     label = STATUS_VALUE_TO_LABEL[new_status]
     _flash_stock_info(normalized, f" のステータスを {label} に変更しました")
     return _redirect_with_return_query(
