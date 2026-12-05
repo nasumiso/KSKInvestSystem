@@ -164,6 +164,19 @@ def build_stage_info(memo: Optional[Dict[str, Any]],
     resolved = resolve_stage(memo, latest)
     week = resolved["llm_week"]
     week_md = f"{int(week[5:7])}/{int(week[8:10])}" if len(week) == 10 else ""
+    run_date = ((latest or {}).get("run_date") or "").strip()
+    run_date_md = f"{int(run_date[5:7])}/{int(run_date[8:10])}" if len(run_date) == 10 else ""
+    manual_update_md = ((memo or {}).get("last_research_update") or "").strip()
+    if resolved["source"] == "llm" and run_date_md:
+        update_md = run_date_md
+        update_source = "llm"
+        update_tooltip = (f"LLM 判定日 ({week_md}週)" if week_md else "LLM 判定日")
+        if manual_update_md:
+            update_tooltip += f" / 人の最終更新: {manual_update_md}"
+    else:
+        update_md = manual_update_md
+        update_source = "manual"
+        update_tooltip = "クリックで編集 (M/D 形式)"
     history = format_history(hist, limit=4)
     caution = is_caution_for_buy(resolved["stage"])
 
@@ -186,6 +199,10 @@ def build_stage_info(memo: Optional[Dict[str, Any]],
     return {
         **resolved,
         "week_md": week_md,
+        "llm_run_date": run_date,
+        "update_md": update_md,
+        "update_source": update_source,
+        "update_tooltip": update_tooltip,
         "history": history,
         "caution_for_buy": caution,
         "tooltip": "\n".join(lines),

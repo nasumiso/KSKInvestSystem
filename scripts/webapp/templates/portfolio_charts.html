@@ -234,7 +234,12 @@
         stageMain.dataset.prev = stageMain.value || '';
         stageT.dataset.prev = stageT.value || '';
         stageT.disabled = !stageMain.value || stageBox.dataset.rescue === '1';
-        if (updateEl.dataset.editing !== '1') updateEl.textContent = s.last_research_update || '—';
+        if (updateEl.dataset.editing !== '1') {
+          updateEl.textContent = s.last_research_update || '—';
+          updateEl.dataset.updateSource = (s.stage_info && s.stage_info.update_source) || 'manual';
+          updateEl.title = (s.stage_info && s.stage_info.update_tooltip) || 'クリックで編集 (M/D)';
+          updateEl.style.cursor = (updateEl.dataset.updateSource === 'llm') ? 'help' : 'pointer';
+        }
         applyUpdateStyle(updateEl, s.last_research_update_style || '');
         var chartStruct = s.jukyu_chart_struct || {};
         chartBox.dataset.rescue = chartStruct.rescue ? '1' : '0';
@@ -363,6 +368,7 @@
 
     function startEdit(span) {
       if (span.dataset.editing === '1') return;
+      if (span.dataset.updateSource === 'llm') return;
       var cell = span.closest('.chart-cell');
       var code = cell && cell.dataset.code;
       if (!code) return;  // プレースホルダーセルは編集不可
@@ -538,16 +544,20 @@
         var upd = cell.querySelector('.edit-update');
         if (upd && upd.dataset.editing !== '1') {
           upd.textContent = stock.last_research_update || '—';
+          upd.dataset.updateSource = (stock.stage_info && stock.stage_info.update_source) || 'manual';
+          upd.title = (stock.stage_info && stock.stage_info.update_tooltip) || 'クリックで編集 (M/D)';
+          upd.style.cursor = (upd.dataset.updateSource === 'llm') ? 'help' : 'pointer';
           applyUpdateStyle(upd, stock.last_research_update_style);
         }
       }
 
       function saveStage() {
-        return saveStageMemo({
+        var payload = {
           stage_s: stageMain.value || '',
           stage_t: stageT.disabled ? '' : (stageT.value || ''),
-          last_research_update: todayMD(),
-        }, true);
+        };
+        if (payload.stage_s) payload.last_research_update = todayMD();
+        return saveStageMemo(payload, true);
       }
 
       stageBox.addEventListener('keydown', function(e) {

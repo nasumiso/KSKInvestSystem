@@ -1380,11 +1380,12 @@ def update_memo(code_s: str):
 
     fields = _extract_memo_fields_from_form(request.form)
     # issue #580: ステージを明示保存したときは、その時点の LLM ステージを上書きの基準として残す。
-    # 空 (—) に戻したときは上書きを解除し、LLM 主表示へ戻す。
+    # 空 (—) に戻したとき、または LLM と完全に同じ値を選び直したときは上書きを解除する。
     if "stage" in fields and "stage_override_llm" not in request.form:
         if fields["stage"]:
             latest_llm = ps.latest_stage_llm_map().get(ps.normalize_code_s(code_s))
-            fields["stage_override_llm"] = (latest_llm or {}).get("stage") or ""
+            llm_stage = (latest_llm or {}).get("stage") or ""
+            fields["stage_override_llm"] = "" if fields["stage"] == llm_stage else llm_stage
         else:
             fields["stage_override_llm"] = ""
 
@@ -1416,7 +1417,7 @@ def update_memo(code_s: str):
                 # 表示文字列も返す (更新日 / ステージ等の見た目同期に使う)
                 eff_stage = row.get("effective_stage") or ""
                 body["display"] = {
-                    "last_research_update": (row.get("memo") or {}).get("last_research_update") or "—",
+                    "last_research_update": row.get("effective_update_md") or "—",
                     "stage": eff_stage or "—",
                     "stage_struct": _parse_stage_value(eff_stage),
                     "stage_info": row.get("stage_info") or {},
@@ -1775,7 +1776,7 @@ def charts():
             "code_s": r["code_s"],
             "stock_name": r.get("stock_name") or "",
             "stage": r.get("effective_stage") or "",
-            "last_research_update": (r.get("memo") or {}).get("last_research_update") or "",
+            "last_research_update": r.get("effective_update_md") or "",
             "last_research_update_style": (r.get("styles") or {}).get("last_research_update") or "",
             "jukyu_chart": (r.get("memo") or {}).get("jukyu_chart") or "",
             "stage_struct": _parse_stage_value(r.get("effective_stage") or ""),

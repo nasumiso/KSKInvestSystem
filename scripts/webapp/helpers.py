@@ -2206,6 +2206,7 @@ def list_portfolio_with_indicators(
         row["overall_rating"] = rating_map.get(code_s, "")  # issue #199
         row["stage_info"] = stage_llm.build_stage_info(rec.get("memo") or {}, stage_llm_map.get(code_s))
         row["effective_stage"] = row["stage_info"]["stage"]
+        row["effective_update_md"] = row["stage_info"]["update_md"]
         stock = stock_map.get(code_s, {})
         row.update(_extract_indicators_for_portfolio(stock))
         row["exit_gauge"] = {"svg": "", "tooltip": ""}
@@ -4702,8 +4703,11 @@ def compute_cell_styles(row: Dict[str, Any], today: Optional[date] = None) -> Di
             styles["kessanbi_md"] = bg("薄黄")
 
     # --- 更新日 (ルール 1, 8): 1ヶ月以上前 濃灰 (>=30日) / 14日以上前 薄灰
-    if isinstance(last_update_dt, date):
-        diff_days = (today - last_update_dt).days
+    # LLM 主表示の銘柄は LLM の最新判定日 (run_date) で鮮度を測る (issue #580)
+    eff_update_md = row.get("effective_update_md") if "effective_update_md" in row else last_update_md
+    eff_update_dt = _parse_research_update_md(eff_update_md, today)
+    if isinstance(eff_update_dt, date):
+        diff_days = (today - eff_update_dt).days
         if diff_days >= 30:
             styles["last_research_update"] = bg("濃灰")
         elif diff_days >= 14:
