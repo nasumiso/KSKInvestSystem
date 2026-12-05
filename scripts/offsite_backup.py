@@ -1,6 +1,6 @@
 """不可逆データを運用機の外 (Google Drive) へ複製する (issue #482)。
 
-research / portfolio の最新バックアップ世代と trade_history/ ・ portfolio_csv/ ・ trade_review/ ・ portfolio_review/ ・ theme_news/ ・ stop_orders/ ・ slack_ir/ ・
+research / portfolio の最新バックアップ世代と trade_history/ ・ portfolio_csv/ ・ trade_review/ ・ portfolio_review/ ・ theme_news/ ・ stop_orders/ ・ slack_ir/ ・ discovery/ ・
 code_rank_data/credit_by_issue/ ・ code_rank_data/credit_kabutan/ を
 zip 1ファイルにまとめ、KS_DATA_DIR/offsite_backup_drive (運用機にだけ置く Drive フォルダへの
 symlink) へ置く。日次バッチ (shintakane_cron.sh) の末尾で呼び、失敗は終了コードで知らせる。
@@ -28,7 +28,7 @@ SHELVE_EXTENSIONS = (".dat", ".dir", ".bak")
 # credit_kabutan は kabutan の日次の過去分 (2026-09-25〜) で、表示期間が過ぎると取り直せないかもしれない
 # stop_orders は逆指値の突き合わせの履歴 (history.jsonl) と注文照会の原本 (#626)
 COPY_DIRS = ("trade_history", "portfolio_csv", "trade_review", "portfolio_review", "theme_news", "stop_orders",
-             "slack_ir",
+             "slack_ir", "discovery",
              os.path.join("code_rank_data", "credit_by_issue"),
              os.path.join("code_rank_data", "credit_kabutan"))
 
