@@ -1359,6 +1359,9 @@ if (location.hash === '#ir-docs') openIrDocsModal();
         <input type="date" name="action_date" value="{{ today_jst }}" max="{{ today_jst }}" required
                class="portfolio-action-date" style="margin-left:0.4em;">
       </label>
+      {# issue #580: 新規1保 (買い) の直前に LLM ステージと根拠を表示 (3S/4S は警告) #}
+      <div id="detail-portfolio-stage-hint" style="display:none;margin-bottom:0.6em;padding:0.4em 0.6em;border-radius:4px;font-size:0.85em;"></div>
+      <script id="detail-stage-info" type="application/json">{{ (stage_info or {}) | tojson }}</script>
       {# issue #591: 新規1保なら買い、1保から下げるなら売りの教訓 (JS で切替) #}
       <div id="detail-portfolio-lessons" class="lesson-hint" style="margin-bottom:0.6em;color:#666;font-size:0.85em;"></div>
       <label style="display:block;margin-bottom:0.6em;">
@@ -1585,6 +1588,7 @@ function syncDetailPortfolioQtyVisibility() {
   var current = '{{ portfolio_status_query or '' }}';
   var scene = (toHold && current !== 'hold') ? '買い' : (!toHold && current === 'hold') ? '売り' : '';
   renderLessonScene(document.getElementById('detail-portfolio-lessons'), scene);
+  renderDetailStageBuyHint(scene === '買い');
 
   // issue #363: 戦略行は「変更先=1保」のときのみ表示・必須化 (現在=非1保 はテンプレ条件で担保済み)
   var strategyRow = document.getElementById('detail-portfolio-strategy-row');
@@ -1593,6 +1597,54 @@ function syncDetailPortfolioQtyVisibility() {
     strategyRow.style.display = toHold ? '' : 'none';
     strategySelect.required = toHold;
     if (!toHold) syncDetailPortfolioStrategyHint();
+  }
+}
+
+// issue #580: 買いダイアログに LLM ステージと根拠を表示 (3S/4S は警告色)
+function renderDetailStageBuyHint(show) {
+  var el = document.getElementById('detail-portfolio-stage-hint');
+  if (!el) return;
+  var info = null;
+  if (show) {
+    var dataEl = document.getElementById('detail-stage-info');
+    try { info = JSON.parse(dataEl ? dataEl.textContent : '{}'); } catch (e) { info = null; }
+  }
+  if (!show || !info || !info.stage) {
+    el.style.display = 'none';
+    el.textContent = '';
+    return;
+  }
+  el.style.display = '';
+  var caution = !!info.caution_for_buy;
+  el.style.background = caution ? '#fde2e2' : '#f5f5f5';
+  el.style.color = caution ? '#a00' : '#444';
+  var head = 'ステージ: ' + info.stage;
+  if (info.source === 'override') {
+    head += ' (人上書き / LLM ' + (info.llm_stage || '') + (info.week_md ? ' ' + info.week_md + '週' : '') + ')';
+  } else if (info.source === 'llm') {
+    head += ' (LLM' + (info.week_md ? ' ' + info.week_md + '週' : '') + ')';
+  } else if (info.source === 'human') {
+    head += ' (手入力)';
+  }
+  if (caution) head += ' — 下降・天井圏 (底値リバ戦略以外は要注意)';
+  el.innerHTML = '';
+  var p1 = document.createElement('div');
+  p1.style.fontWeight = caution ? 'bold' : 'normal';
+  p1.textContent = head;
+  el.appendChild(p1);
+  if (info.history) {
+    var p2 = document.createElement('div');
+    p2.style.fontSize = '0.9em';
+    p2.style.marginTop = '0.15em';
+    p2.textContent = '推移: ' + info.history;
+    el.appendChild(p2);
+  }
+  if (info.llm_rationale) {
+    var p3 = document.createElement('div');
+    p3.style.fontSize = '0.9em';
+    p3.style.marginTop = '0.15em';
+    p3.textContent = info.llm_rationale.split('\n')[0];
+    el.appendChild(p3);
   }
 }
 

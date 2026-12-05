@@ -1,14 +1,16 @@
-"""週足チャートを LLM に読ませ、ミネルヴィニのステージを第二意見として残す (issue #580)。
+"""週足チャートを LLM に読ませ、ミネルヴィニのステージを一次判定 (デフォルト正本) として残す (issue #580)。
 
-ステージを決めるのは人で、ここで読んだ値は人のラベル (memo.stage) を書き換えない。
-保有銘柄を、新しい週足が確定したら1回読む (日次バッチから毎日呼び、読んだ週は飛ばす)。
+LLM の最新の読み取りを表示・色付け・ソートの基準にし、人は違和感があるときだけ上書き・
+ベース番号を補足する (memo.stage 自体は自動書き換えしない)。
+保有 (1保) と評価台帳の現役銘柄 (非 Archive) を、新しい週足が確定したら 1 回読む
+(日次バッチから毎日呼び、読んだ週は飛ばす)。
 
-- チャートは週足キャッシュから自前で描く。銘柄コード・銘柄名・人のラベルは渡さない
+- チャートは週足キャッシュから自前で描く。銘柄コード・銘柄名・人のラベル・前回判定は渡さない
 - `claude -p` (Sonnet、Read のみ) を、チャートだけを置いた一時フォルダで起動する。
   リポジトリを cwd にしないのは、CLAUDE.md を読ませず、他のファイルを開かせないため
 
 使い方:
-    python stage_llm.py run              # 保有のうち、まだ読んでいない週の銘柄を読む
+    python stage_llm.py run              # 保有・台帳現役のうち、まだ読んでいない週の銘柄を読む
     python stage_llm.py run 6134 2681    # 指定銘柄を読む (同じ週でも読み直す)
 """
 
@@ -58,29 +60,217 @@ _STAGE_NUM_RE = re.compile(r"[1-4]S")
 
 
 # ===========================================
-# 判定 (画面とアクション行が使う)
+# 判定・解決 (画面・アクション行・点検が使う)
+
+# ステージ一覧のソート順 (強い順、空は末尾)
+_STAGE_SORT_ORDER = {
+    "2S": 0,
+    "1S~2S": 1,
+    "1S": 2,
+    "2S~3S": 3,
+    "1Sor3S": 4,
+    "3S": 5,
+    "3S~4S": 6,
+    "4S~1S": 7,
+    "4S": 8,
+}
+_STAGE_BASE_STRIP_RE = re.compile(r"\([^)]*\)")
+
 
 def stage_numbers(stage: str) -> Set[str]:
     """ステージ文字列に含まれるステージ番号の集合。"1Sor3S" は {1S, 3S}、"2S(3B)~3S" は {2S, 3S}。"""
     return set(_STAGE_NUM_RE.findall(stage or ""))
 
 
-def is_mismatch(human_stage: str, llm: Optional[Dict[str, Any]],
-                human_updated: Optional[date]) -> bool:
-    """人のラベルと LLM の最新の読み取りが重ならず、人がその後に見直していないか。
+def stage_sort_key(stage: str) -> Tuple[int, str]:
+    """一覧ソート用のキー (2S を先頭、空を末尾)。ベース番号は外して比較する。"""
+    raw = (stage or "").strip()
+    if not raw:
+        return (99, "")
+    stripped = _STAGE_BASE_STRIP_RE.sub("", raw)
+    return (_STAGE_SORT_ORDER.get(stripped, 50), raw)
 
-    human_updated は人のステージ更新日 (last_research_update を日付にしたもの)。
-    人のラベルが空なら、知らせる対象にしない。
+
+def is_caution_for_buy(stage: str) -> bool:
+    """買い前のブレーキ対象 (3S/4S 側で 2S を含まず、1Sor3S の横ばいでもない) か。"""
+    raw = (stage or "").strip()
+    if not raw or raw == "1Sor3S":
+        return False
+    nums = stage_numbers(raw)
+    return bool(nums & {"3S", "4S"}) and "2S" not in nums
+
+
+def override_anchor(llm: Optional[Dict[str, Any]]) -> str:
+    """上書き保存時点の LLM 判定を '<stage>@<week>' 形式の基準値にする。"""
+    st = ((llm or {}).get("stage") or "").strip()
+    if not st:
+        return ""
+    wk = ((llm or {}).get("week") or "").strip()
+    return f"{st}@{wk}" if wk else st
+
+
+def resolve_stage(memo: Optional[Dict[str, Any]], llm: Optional[Dict[str, Any]],
+                  entries: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """表示・色付け・ソートに使う有効ステージを決める (LLM 主軸＋人の例外上書き)。
+
+    - LLM 未取得の銘柄 (週足44週未満・対象外) は memo.stage をフォールバック表示する。
+    - 人が明示的にステージを保存したとき、その時点の LLM 判定を stage_override_llm
+      ('<stage>@<week>') に残す。上書き時点の週以降の履歴で一度でも別ステージへ動いていれば
+      失効とし、その後に元のステージへ戻っても復活させない。
+    - ベース番号のみを付けた場合 (LLM とステージ番号集合が同じ) は source="llm" とし、
+      異議上書きとは区別する。
     """
-    if not llm or not stage_numbers(human_stage):
-        return False
-    if stage_numbers(human_stage) & stage_numbers(llm.get("stage", "")):
-        return False
+    memo = memo or {}
+    human = (memo.get("stage") or "").strip()
+    anchor = (memo.get("stage_override_llm") or "").strip()
+    llm_stage = ((llm or {}).get("stage") or "").strip()
+    llm_week = ((llm or {}).get("week") or "").strip()
+    llm_rationale = ((llm or {}).get("rationale") or "").strip()
+
+    base = {
+        "llm_stage": llm_stage,
+        "llm_week": llm_week,
+        "llm_rationale": llm_rationale,
+        "override_expired": False,
+    }
+    if not llm_stage:
+        return {**base, "stage": human, "source": "human" if human else ""}
+
+    if human and anchor:
+        anchor_stage, anchor_week = (anchor.split("@", 1) if "@" in anchor else (anchor, ""))
+        anchor_nums = stage_numbers(anchor_stage)
+        if entries and anchor_week:
+            since = [e for e in _dedup_weekly(entries) if e["week"] >= anchor_week]
+            unchanged = bool(since) and all(stage_numbers(e["stage"]) == anchor_nums for e in since)
+        else:
+            unchanged = anchor_nums == stage_numbers(llm_stage)
+        if unchanged:
+            src = "llm" if stage_numbers(human) == stage_numbers(llm_stage) else "override"
+            return {**base, "stage": human, "source": src}
+        return {**base, "stage": llm_stage, "source": "llm", "override_expired": True}
+
+    return {**base, "stage": llm_stage, "source": "llm"}
+
+
+def _dedup_weekly(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """stage_llm の履歴を week 昇順に並べ、同じ週の再実行は最新の 1 件に畳む。"""
+    by_week: Dict[str, Dict[str, Any]] = {}
+    for e in entries or []:
+        w = (e.get("week") or "").strip()
+        if w and (e.get("stage") or "").strip():
+            by_week[w] = e
+    return [by_week[w] for w in sorted(by_week)]
+
+
+def format_history(entries: List[Dict[str, Any]], limit: int = 4) -> str:
+    """直近 limit 週のステージ推移を '11/9 2S → 11/16 2S~3S' 形式で返す。"""
+    weekly = _dedup_weekly(entries)[-limit:]
+    parts = []
+    for e in weekly:
+        w = e["week"]
+        md = f"{int(w[5:7])}/{int(w[8:10])}" if len(w) == 10 else w
+        parts.append(f"{md} {e['stage']}")
+    return " → ".join(parts)
+
+
+def build_stage_info(memo: Optional[Dict[str, Any]],
+                     entries: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """画面表示・買いダイアログ用のステージ情報を組み立てる (issue #580)。"""
+    hist = list(entries or [])
+    weekly = _dedup_weekly(hist)
+    latest = weekly[-1] if weekly else (hist[-1] if hist else None)
+    resolved = resolve_stage(memo, latest, entries=hist)
+    week = resolved["llm_week"]
+    week_md = f"{int(week[5:7])}/{int(week[8:10])}" if len(week) == 10 else ""
+    run_date = ((latest or {}).get("run_date") or "").strip()
+    run_date_md = f"{int(run_date[5:7])}/{int(run_date[8:10])}" if len(run_date) == 10 else ""
+    manual_update_md = ((memo or {}).get("last_research_update") or "").strip()
+    if resolved["source"] == "llm" and run_date_md:
+        update_md = run_date_md
+        update_source = "llm"
+        update_tooltip = (f"LLM 判定日 ({week_md}週)" if week_md else "LLM 判定日")
+        if manual_update_md:
+            update_tooltip += f" / 人の最終更新: {manual_update_md}"
+    else:
+        update_md = manual_update_md
+        update_source = "manual"
+        update_tooltip = "クリックで編集 (M/D 形式)"
+    history = format_history(hist, limit=4)
+    caution = is_caution_for_buy(resolved["stage"])
+
+    lines = []
+    if resolved["source"] == "override":
+        head = f"人上書き (LLM {resolved['llm_stage']}" + (f" / {week_md}週" if week_md else "") + ")"
+        lines.append(head)
+    elif resolved["source"] == "llm":
+        head = f"LLM {resolved['llm_stage']}" + (f" ({week_md}週)" if week_md else "")
+        if resolved["override_expired"]:
+            head += " ※人の上書きは LLM 変化により解除"
+        lines.append(head)
+    elif resolved["source"] == "human":
+        lines.append("手入力 (LLM 未取得)")
+    if history:
+        lines.append(f"推移: {history}")
+    if resolved["llm_rationale"]:
+        lines.append(resolved["llm_rationale"])
+
+    return {
+        **resolved,
+        "week_md": week_md,
+        "llm_run_date": run_date,
+        "update_md": update_md,
+        "update_source": update_source,
+        "update_tooltip": update_tooltip,
+        "history": history,
+        "caution_for_buy": caution,
+        "tooltip": "\n".join(lines),
+    }
+
+
+def detect_stage_shift(entries: List[Dict[str, Any]], status: str) -> Optional[Dict[str, Any]]:
+    """単発の揺れを省き、2 週連続で確定したステージ変化だけを検知する。
+
+    直近 3 週 (prev2, prev1, curr) を比べ、prev2 から (prev1, curr) の 2 週連続で
+    新しい側へ移った週だけ返す (翌週には prev2 も新しい側になるため自動で二重通知を防ぐ)。
+
+    - 保有 (1保) の悪化: prev2 に 2S を含み、prev1・curr が 2 週連続で 3S/4S 側 (is_caution_for_buy)
+    - 非保有の好転: prev2 が 1S~2S/2S ではなく、prev1・curr が 2 週連続で 1S~2S または 2S
+    """
+    weekly = _dedup_weekly(entries)
+    if len(weekly) < 3:
+        return None
+    prev2, prev1, curr = weekly[-3], weekly[-2], weekly[-1]
+    # 欠測・対象外期間で複数週抜けた履歴は連続判定にしない (GW/年末年始の 1 週休場 = 14 日まで許容)
     try:
-        run_date = date.fromisoformat(llm.get("run_date", ""))
+        d0 = date.fromisoformat(prev2["week"])
+        d1 = date.fromisoformat(prev1["week"])
+        d2 = date.fromisoformat(curr["week"])
     except ValueError:
-        return False
-    return human_updated is None or human_updated < run_date
+        return None
+    if (d1 - d0).days > 14 or (d2 - d1).days > 14:
+        return None
+    s0, s1, s2 = prev2["stage"], prev1["stage"], curr["stage"]
+
+    if status == "1保":
+        if "2S" in stage_numbers(s0) and is_caution_for_buy(s1) and is_caution_for_buy(s2):
+            return {
+                "kind": "deteriorated",
+                "from_stage": s0,
+                "to_stage": s2,
+                "week": curr["week"],
+                "run_date": curr.get("run_date") or "",
+            }
+    else:
+        strong = ("1S~2S", "2S")
+        if s0 not in strong and s1 in strong and s2 in strong:
+            return {
+                "kind": "improved",
+                "from_stage": s0,
+                "to_stage": s2,
+                "week": curr["week"],
+                "run_date": curr.get("run_date") or "",
+            }
+    return None
 
 
 def parse_stage(result_text: str) -> Optional[Dict[str, str]]:
@@ -223,13 +413,32 @@ def select_targets(records: List[Dict[str, Any]], latest: Dict[str, Dict[str, An
     return targets
 
 
+def collect_target_records() -> List[Dict[str, Any]]:
+    """自動読み取りの対象 (1保 ∪ 評価台帳の現役銘柄) を集める (issue #580)。
+
+    評価台帳は Archive 以外の全件 (現行は Active+Watch、#639 後は Active)。
+    portfolio_shelve に未登録の台帳銘柄も週足があれば読めるよう最小レコードで補う。
+    """
+    import stock_ratings  # 遅延 import (WebApp 起動時の不要な読み込みを避ける)
+
+    by_code: Dict[str, Dict[str, Any]] = {}
+    for rec in ps.list_records("1保"):
+        by_code[rec["code_s"]] = rec
+    all_pf = {r["code_s"]: r for r in ps.list_records()}
+    for rt in stock_ratings.list_ratings(None):
+        code_s = rt.get("code_s")
+        if code_s and code_s not in by_code:
+            by_code[code_s] = all_pf.get(code_s) or {"code_s": code_s, "memo": {}}
+    return [by_code[c] for c in sorted(by_code)]
+
+
 def run(codes: Optional[List[str]] = None) -> Tuple[int, int]:
     """対象を読み、結果を追記する。(読めた件数, 対象件数) を返す。"""
     latest = ps.latest_stage_llm_map()
     if codes:
-        records = [rec for c in codes if (rec := ps.get_record(c)) is not None]
+        records = [ps.get_record(c) or {"code_s": ps.normalize_code_s(c), "memo": {}} for c in codes]
     else:
-        records = ps.list_records("1保")
+        records = collect_target_records()
     targets = select_targets(records, latest, force=bool(codes))
     log_print(f"[stage-llm] 対象 {len(targets)} 件 (候補 {len(records)} 件)")
     if not targets:
@@ -263,7 +472,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_run = sub.add_parser("run", help="週足チャートを LLM に読ませる")
-    p_run.add_argument("codes", nargs="*", help="銘柄コード (省略時は保有のうち未読の週)")
+    p_run.add_argument("codes", nargs="*", help="銘柄コード (省略時は保有・台帳現役のうち未読の週)")
     args = parser.parse_args()
     if args.cmd == "run":
         ok, total = run(args.codes or None)

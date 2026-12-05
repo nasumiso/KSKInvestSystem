@@ -151,3 +151,30 @@ def test_点検のきっかけは前回より後に起きたものだけ(last, l
     assert bool(t["margin_down"]) == expected.get("margin", False)
     assert (t["greed"] or {}).get("date") == expected.get("greed")
     assert portfolio_review.has_trigger(t) == bool(expected)
+
+
+def test_保有の点検データセットにLLM主軸のステージと直近推移が入る():
+    ds = portfolio_review.build_review_dataset(
+        today="2026-12-05",
+        generated_at="2026-12-05T12:00:00",
+        episodes=[],
+        records=[{"code_s": "6264", "status": "1保", "qty": 100, "memo": {"stage": "2S"}}],
+        stocks={"6264": {"price": 1000.0, "stock_name": "銘柄6264"}},
+        trade_ideas=TRADE_IDEAS,
+        fill_strategies={},
+        exposure_history=[],
+        margin=None,
+        exits={},
+        ratings={},
+        kessan_dates={},
+        strategy_histories={},
+        stage_llm_histories={"6264": [
+            {"week": "2026-11-23", "run_date": "2026-11-27", "stage": "3S", "rationale": "天井圏"},
+            {"week": "2026-11-30", "run_date": "2026-12-04", "stage": "4S", "rationale": "30週線割れ"},
+        ]},
+    )
+    st = ds["stages"]["6264"]
+    assert st["stage"] == "4S"
+    assert st["source"] == "llm"
+    assert st["history"] == "11/23 3S → 11/30 4S"
+    assert st["rationale"] == "30週線割れ"

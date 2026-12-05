@@ -264,8 +264,15 @@ def stock_detail(code_s: str):
 
     ir_setsumei_hp_only, ir_docs = _load_ir_docs(code_s)
 
+    import stage_llm  # 遅延 import
+    stage_info = stage_llm.build_stage_info(
+        (portfolio_record or {}).get("memo") or {},
+        ps.list_stage_llm_map().get(code_s),
+    )
+
     return render_template(
         "detail.html",
+        stage_info=stage_info,
         return_link=return_link,
         ir_setsumei_hp_only=ir_setsumei_hp_only,
         ir_docs=ir_docs,

@@ -320,12 +320,17 @@ def test_kessan_items_drop_stocks_with_outlook(monkeypatch):
     ]
 
 
-def _stub_material(monkeypatch, records, stocks=None, exits=None, stage_llm=None):
+def _stub_material(monkeypatch, records, stocks=None, exits=None,
+                   stage_llm_histories=None, active_rating_codes=None):
     """records: [{code_s, status, memo?}]、stocks: {code_s: stock}、exits: {code_s: {signal, first_defense}}、
-    stage_llm: {code_s: LLM の最新の読み取り}"""
+    stage_llm_histories: {code_s: [LLM の読み取り履歴]}、active_rating_codes: 評価台帳現役のコード集合"""
+    import stock_ratings
     stocks = stocks or {}
     monkeypatch.setattr(ps, "list_records", lambda: records)
-    monkeypatch.setattr(ps, "latest_stage_llm_map", lambda: stage_llm or {})
+    monkeypatch.setattr(ps, "list_stage_llm_map", lambda: stage_llm_histories or {})
+    monkeypatch.setattr(stock_ratings, "list_ratings", lambda status=None: [
+        {"code_s": c, "status": "Active"} for c in (active_rating_codes or ())
+    ])
     monkeypatch.setattr(aq, "_bulk_get_stock_data",
                         lambda codes: {c: {"stock_name": f"銘柄{c}", **stocks.get(c, {})} for c in codes})
     monkeypatch.setattr(aq, "_recorded_exits", lambda recs, stock_map: exits or {})
@@ -449,49 +454,34 @@ def test_breakout_items(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("kessan, updated, first_defense, real_today, expected", [
-    ("2026/10/12", None, None, None, "ステージ未更新: 決算後 保有 1"),    # 決算当日
-    ("2026/09/28", "9/27", None, None, "ステージ未更新: 決算後 保有 1"),  # 14日後まで。更新日が決算前なら未更新
-    ("2026/09/27", None, None, None, None),                              # 15日後は出さない
-    ("2026/10/05", "10/6", None, None, None),                            # 決算の後に更新済み
-    # 17時前 (株価の基準日は前日) に今日保存した更新日を、去年と読まない
-    ("2026/10/05", "10/13", None, date(2026, 10, 13), None),
-    ("2026/10/05", None, "2026-10-08", None, "ステージ未更新: 防の後 保有 1"),  # 両方なら防の後だけで数える
+@pytest.mark.parametrize("status, active_codes, stages, last_run, expected_text, expected_url", [
+    # 保有: 2週連続で悪化確定 (金曜実行→月曜は1営業日後なので表示)
+    ("1保", set(), ("2S", "3S", "3S~4S"), "2026-10-09",
+     "ステージ悪化: 保有 銘柄1001 (2S→3S~4S)", "/portfolio/charts?status=hold&codes=1001"),
+    # 保有: 単発揺れは出さない
+    ("1保", set(), ("2S", "4S", "2S"), "2026-10-09", None, None),
+    # 保有: 確定から3営業日以上経ったら消える (水曜 10/7 → 月曜 10/12 は3営業日後)
+    ("1保", set(), ("2S", "3S", "4S"), "2026-10-07", None, None),
+    # 台帳現役 (非保有): 2週連続で好転確定
+    ("2準", {"1001"}, ("1S", "1S~2S", "2S"), "2026-10-09",
+     "ステージ好転: 台帳 銘柄1001 (1S→2S)", "/portfolio/charts?status=semi&codes=1001"),
+    # 台帳外の 2準 は好転しても通知しない
+    ("2準", set(), ("1S", "1S~2S", "2S"), "2026-10-09", None, None),
 ])
-def test_stage_item_after_kessan_or_defense(monkeypatch, kessan, updated, first_defense, real_today, expected):
-    """決算・「防」の後14日以内で、ステージをまだ更新していない保有・準保有を数える"""
-    memo = {"last_research_update": updated} if updated else {}
+def test_stage_item_confirmed_shifts(monkeypatch, status, active_codes, stages, last_run, expected_text, expected_url):
+    """2 週連続で確定したステージ変化 (保有の悪化・台帳現役の好転) だけを出す (issue #580)"""
+    weeks = ("2026-09-21", "2026-09-28", "2026-10-05")
+    hist = [{"week": w, "run_date": last_run if i == 2 else w, "stage": st}
+            for i, (w, st) in enumerate(zip(weeks, stages))]
     _stub_material(
         monkeypatch,
-        [{"code_s": "1001", "status": "1保", "memo": memo}],
-        stocks={"1001": {"kessan_jisseki_date": kessan}},
-        exits={"1001": {"signal": None, "first_defense": first_defense}} if first_defense else {},
+        [{"code_s": "1001", "status": status, "memo": {}}],
+        stage_llm_histories={"1001": hist},
+        active_rating_codes=active_codes,
     )
 
-    if real_today:
-        monkeypatch.setattr(aq, "_real_today", lambda: real_today)
+    items = aq._stage_item(TODAY)
 
-    item = aq._stage_item(TODAY)
-
-    assert (item["text"] if item else None) == expected
-    if item:  # チャート一覧は該当銘柄だけに絞る
-        assert item["url"] == "/portfolio/charts?status=hold&codes=1001"
-
-
-@pytest.mark.parametrize("status, stage, updated, llm_stage, expected", [
-    ("1保", "2S(3B)", "10/5", "3S~4S", "ステージ未更新: LLM と不一致 保有 1"),
-    ("1保", "2S(3B)", "10/5", "2S~3S", None),   # 重なれば出さない
-    ("1保", "2S", "10/10", "4S", None),         # LLM が読んだ後に人が見直した (据え置き)
-    ("2準", "2S", "10/5", "4S", None),          # 準保有は Phase 1 では知らせない
-])
-def test_stage_item_llm_mismatch(monkeypatch, status, stage, updated, llm_stage, expected):
-    """LLM の読み取りと重ならず、その後に見直していない保有を数える (issue #580)"""
-    _stub_material(
-        monkeypatch,
-        [{"code_s": "1001", "status": status, "memo": {"stage": stage, "last_research_update": updated}}],
-        stage_llm={"1001": {"stage": llm_stage, "run_date": "2026-10-09", "week": "2026-10-05"}},
-    )
-
-    item = aq._stage_item(TODAY)
-
-    assert (item["text"] if item else None) == expected
+    assert (items[0]["text"] if items else None) == expected_text
+    if expected_url:
+        assert items[0]["url"] == expected_url

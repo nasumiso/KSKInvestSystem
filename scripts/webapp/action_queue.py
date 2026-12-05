@@ -1,9 +1,9 @@
 """トップページの「今日のアクション」(issue #372)。
 
-相場起点の項目 (出口ライン「防」・防のあとの MA 回復・決算接近・ブレイク) と、データの手入れが要る項目
-(ステージ・残高CSV・約定CSV・四季報・感情スコア・評価台帳・月次の振り返り) を出す。各項目は1行に集約し、期限が過ぎるか
-手入れを済ませると消える。順位・RS の急落とセクターの悪化は、過去の値を残しておらず
-新しく悪化したことを判定できないので扱わない。
+相場起点の項目 (出口ライン「防」・防のあとの MA 回復・決算接近・ブレイク・ステージ変化) と、
+データの手入れが要る項目 (残高CSV・約定CSV・四季報・感情スコア・評価台帳・月次の振り返り) を出す。
+各項目は1行に集約し、期限が過ぎるか手入れを済ませると消える。順位・RS の急落とセクターの悪化は、
+過去の値を残しておらず新しく悪化したことを判定できないので扱わない。
 """
 
 import os
@@ -21,7 +21,6 @@ from ks_util import get_price_day, log_warning
 from webapp.helpers import (
     _bulk_get_stock_data,
     _parse_kessanbi,
-    _parse_research_update_md,
 )
 from webapp.routes.portfolio import STATUS_VALUE_TO_LABEL, STATUS_VALUE_TO_QUERY
 
@@ -47,9 +46,6 @@ SIGNAL_SHOW_BUSDAYS = 3
 # 出すブレイクの種類 (表示と内訳の順)。ブ・週ブは make_stock_db.extract_signals の kind、
 # ブ+ はブのうち直前が締まっていて出来高が平均の2倍以上のもの (strong。issue #578)。
 BREAKOUT_KINDS = ("ブ+", "ブ", "週ブ")
-# 決算・「防」のあと、何日までステージの更新を促すか (暦日)。
-# 過ぎたら出さない (更新しないまま古くなった銘柄で点きっぱなしにしないため)。
-STAGE_AFTER_EVENT_DAYS = 14
 
 # 評価台帳の制約 (#542、doc/spec/銘柄評価仕様.md の「Status」)。
 # 1保なら台帳で Active が原則だが、ファンダの仮説で持たない戦略は除く。
@@ -80,8 +76,13 @@ class _Material:
         return _recorded_exits(self.records, self.stocks)
 
     @cached_property
-    def stage_llm(self) -> Dict[str, Dict[str, Any]]:
-        return ps.latest_stage_llm_map()
+    def stage_llm_histories(self) -> Dict[str, List[Dict[str, Any]]]:
+        return ps.list_stage_llm_map()
+
+    @cached_property
+    def active_rating_codes(self) -> set:
+        import stock_ratings  # 遅延 import (起動時の不要な読み込みを避ける)
+        return {r["code_s"] for r in stock_ratings.list_ratings(None) if r.get("code_s")}
 
     def name(self, code_s: str) -> str:
         return (self.stocks.get(code_s) or {}).get("stock_name") or code_s
@@ -575,55 +576,58 @@ def _charts_url(status_query: str, codes: List[str]) -> str:
     return f"/portfolio/charts?status={status_query}&codes={','.join(codes)}"
 
 
-def _stage_item(today: date, mat: Optional[_Material] = None) -> Optional[Dict[str, str]]:
-    """決算・「防」のあと14日以内で、ステージをまだ更新していない保有・準保有の数を1行にまとめる。
+def _stage_item(today: date, mat: Optional[_Material] = None) -> List[Dict[str, Any]]:
+    """2 週連続で確定した LLM ステージの変化 (保有の悪化・台帳現役の好転) を知らせる (issue #580)。
 
-    チャートが変わりやすい出来事の後だけ促す (更新日の古さだけで数えると、ほぼ全銘柄が常に該当する)。
-    チャート一覧でステージを保存すると更新日が今日になり、消える。
-    両方に当たる銘柄は「防の後」として1回だけ数える。
-    出来事に当たらない保有でも、LLM の読み取りと重ならず、その後に見直していなければ
-    「LLM と不一致」として数える (issue #580)。「据え置き」を押すと更新日が今日になり、消える。
+    単発の揺れを省くため stage_llm.detect_stage_shift で 2 週連続の変化だけを拾い、
+    確定した実行日から SIGNAL_SHOW_BUSDAYS 営業日だけ出す (防・ブレイクと同じ)。
     """
     mat = mat or _Material()
-    counts: Dict[str, Dict[str, int]] = {"防の後": {}, "決算後": {}, "LLM と不一致": {}}
-    hits: Dict[str, date] = {}  # code_s -> 出来事の日 (チャート一覧に新しい順で渡す)
+    deteriorated: List[tuple[date, str, str]] = []
+    improved: List[tuple[date, str, str]] = []
+    active_codes = mat.active_rating_codes
+
     for r in mat.records:
-        status = r.get("status")
-        if status not in ("1保", "2準"):
-            continue
         code_s = r["code_s"]
-        # 更新日はブラウザが保存した実際の日付。株価の基準日 (17時前は前日) で年を補うと、
-        # 当日の保存を去年と読んでしまう
-        updated = _parse_research_update_md((r.get("memo") or {}).get("last_research_update"), _real_today())
-        events = []
-        first = (mat.exits.get(code_s) or {}).get("first_defense") if status == "1保" else None
-        if first:
-            events.append(("防の後", date.fromisoformat(first)))
-        kessan_day = _parse_kessanbi((mat.stocks.get(code_s) or {}).get("kessan_jisseki_date", ""))
-        if kessan_day:
-            events.append(("決算後", kessan_day))
-        for label, day in events:
-            if 0 <= (today - day).days <= STAGE_AFTER_EVENT_DAYS and not (updated and updated >= day):
-                counts[label][status] = counts[label].get(status, 0) + 1
-                hits[code_s] = day
-                break
-        llm = mat.stage_llm.get(code_s)
-        if (code_s not in hits and status == "1保"
-                and stage_llm.is_mismatch((r.get("memo") or {}).get("stage") or "", llm, updated)):
-            counts["LLM と不一致"][status] = counts["LLM と不一致"].get(status, 0) + 1
-            hits[code_s] = date.fromisoformat(llm["run_date"])
-    parts = [
-        f"{label} " + "・".join(f"{STATUS_VALUE_TO_LABEL[st]} {n}" for st, n in sorted(c.items()))
-        for label in ("決算後", "防の後", "LLM と不一致") if (c := counts[label])
-    ]
-    if not parts:
-        return None
-    has_hold = any("1保" in c for c in counts.values())
-    order = sorted(hits, key=lambda c: (-hits[c].toordinal(), c))
-    return _item(
-        "ステージ未更新: " + "、".join(parts),
-        _charts_url("hold" if has_hold else "semi", order), "チャート一覧で更新",
-    )
+        status = r.get("status")
+        hist = mat.stage_llm_histories.get(code_s)
+        if not hist:
+            continue
+        if status == "1保":
+            shift = stage_llm.detect_stage_shift(hist, "1保")
+        elif code_s in active_codes:
+            shift = stage_llm.detect_stage_shift(hist, status or "")
+        else:
+            continue
+        if not shift or not shift.get("run_date"):
+            continue
+        try:
+            run_day = date.fromisoformat(shift["run_date"])
+        except ValueError:
+            continue
+        if not 0 <= _busdays_since(run_day, today) < SIGNAL_SHOW_BUSDAYS:
+            continue
+        suffix = f" ({shift['from_stage']}→{shift['to_stage']})"
+        if shift["kind"] == "deteriorated":
+            deteriorated.append((run_day, code_s, suffix))
+        elif shift["kind"] == "improved":
+            improved.append((run_day, code_s, suffix))
+
+    items: List[Dict[str, Any]] = []
+    for hits, prefix, status_query, action in (
+        (deteriorated, "ステージ悪化: 保有 ", "hold", "チャート一覧で点検"),
+        (improved, "ステージ好転: 台帳 ", "semi", "チャート一覧で買い候補を確認"),
+    ):
+        if not hits:
+            continue
+        hits.sort(key=lambda h: (-h[0].toordinal(), h[1]))
+        order = [c for _, c, _ in hits]
+        entries = [(c, mat.name(c), suffix) for _, c, suffix in hits]
+        items.append(_stock_item(
+            prefix, entries, _charts_url(status_query, order), action,
+            [f"{c} {name}{suffix}" for c, name, suffix in entries],
+        ))
+    return items
 
 
 def _kessan_items(today: date, mat: Optional[_Material] = None) -> List[Dict[str, Any]]:
