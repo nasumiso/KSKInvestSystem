@@ -71,10 +71,9 @@
   .chart-cell-header .chart-state-select { max-width: 5.8em; }
   /* 自動判定タグ (参考表示、issue #53)。手入力の需給評価と見分けるため控えめな色 */
   .chart-cell-header .cell-tags { color: #666; font-size: 0.85em; white-space: nowrap; }
-  /* issue #580: LLM が週足から読んだステージ (第二意見)。人のラベルと重ならないときだけ色を付ける */
+  /* issue #580: LLM 主軸のステージ表示 (ホバーで 4 週推移と根拠)。人上書き時だけ控えめに色付け */
   .chart-cell-header .stage-llm { color: #666; font-size: 0.85em; white-space: nowrap; cursor: help; }
-  .chart-cell-header .stage-llm.mismatch { background: #fde2e2; color: #a00; padding: 0 4px; border-radius: 3px; }
-  .chart-cell-header .stage-keep { font-size: 0.8em; padding: 0 6px; white-space: nowrap; }
+  .chart-cell-header .stage-llm.override { background: #eef3fb; color: #2457a7; padding: 0 4px; border-radius: 3px; }
   /* プレースホルダー (空セル) では編集 UI も隠す */
   .chart-cell.placeholder .chart-cell-header .edit-sep,
   .chart-cell.placeholder .chart-cell-header .edit-label,
@@ -82,7 +81,6 @@
   .chart-cell.placeholder .chart-cell-header .stage-struct,
   .chart-cell.placeholder .chart-cell-header .cell-tags,
   .chart-cell.placeholder .chart-cell-header .stage-llm,
-  .chart-cell.placeholder .chart-cell-header .stage-keep,
   .chart-cell.placeholder .chart-cell-header .chart-struct { display: none; }
   .chart-cell.placeholder { background: #fafbfc; }
   .chart-cell.placeholder .chart-cell-header { visibility: hidden; }
@@ -129,8 +127,6 @@
         </select>
       </span>
       <span class="stage-llm"></span>
-      <button type="button" class="stage-keep" hidden
-              title="LLM の読みを見たうえでラベルを変えない (更新日を今日にする)">据え置き</button>
       <span class="edit-label">更新日</span>
       <span class="editable edit-update" title="クリックで編集 (M/D)">—</span>
       <span class="edit-label">需給</span>
@@ -264,25 +260,21 @@
       if (firstStage) firstStage.focus({ preventScroll: true });
     }
 
-    // LLM の読み取り (issue #580)。不一致のときだけ色と「据え置き」を出す
+    // LLM 主軸のステージ情報 (issue #580)。ホバーで直近 4 週推移と根拠を表示する
     function applyStageLlm(cell, s) {
       var el = cell.querySelector('.stage-llm');
-      var keep = cell.querySelector('.stage-keep');
-      var llm = s && s.stage_llm;
-      // 見出しの幅が足りないので、読んだ週は根拠と一緒にマウスを載せたときに出す
-      el.textContent = llm ? ('LLM ' + llm.stage) : '';
-      el.title = llm ? ((llm.week_md ? llm.week_md + '週の週足から\n' : '') + (llm.rationale || '')) : '';
-      el.classList.toggle('mismatch', !!(llm && llm.mismatch));
-      keep.hidden = !(llm && llm.mismatch);
-    }
-
-    // 人の更新日が LLM の実行日以降になったら、不一致を解く (サーバの is_mismatch と同じ条件)
-    function settleStageLlm(code, updMD) {
-      var s = findStock(code);
-      if (!s || !s.stage_llm || !s.stage_llm.mismatch) return;
-      var ymd = mdToYMD(updMD);
-      if (ymd && ymd >= s.stage_llm.run_date) s.stage_llm.mismatch = false;
-      cells.forEach(function (c) { if (c.dataset.code === code) applyStageLlm(c, s); });
+      var info = (s && s.stage_info) || {};
+      if (!info.llm_stage) {
+        el.textContent = '';
+        el.title = '';
+        el.classList.remove('override');
+        return;
+      }
+      el.textContent = info.source === 'override'
+        ? ('人上書き (LLM ' + info.llm_stage + ')')
+        : ('LLM ' + info.llm_stage);
+      el.title = info.tooltip || '';
+      el.classList.toggle('override', info.source === 'override');
     }
 
     function goPrev() { if (page > 0) { page--; render(); focusChartShortcuts(); } }
@@ -507,15 +499,16 @@
           if (stock) {
             if (changeStage) {
               stock.stage = disp.stage && disp.stage !== '—' ? disp.stage : '';
-              stock.stage_struct = { raw: stock.stage, s: payload.stage_s, t: payload.stage_t,
-                                     structured: true, rescue: '' };
+              stock.stage_struct = disp.stage_struct || { raw: stock.stage, s: payload.stage_s, t: payload.stage_t,
+                                                          structured: true, rescue: '' };
+              if (disp.stage_info) stock.stage_info = disp.stage_info;
             }
             stock.last_research_update = updVal;
             stock.last_research_update_style = (res.body.styles && res.body.styles.last_research_update) || '';
           }
-          settleStageLlm(code, updVal);
           if (cell.dataset.code === code && renderVersion === version && cell.stageSave === operation) {
             syncSavedStage();
+            if (stock) applyStageLlm(cell, stock);
           }
           return true;
         }).catch(function(err) {
@@ -557,13 +550,6 @@
         }, true);
       }
 
-      function confirmStage() {
-        return saveStageMemo({ last_research_update: todayMD() }, false);
-      }
-
-      // 据え置き: ラベルはそのままで更新日だけ今日にする (issue #580)
-      cell.querySelector('.stage-keep').addEventListener('click', confirmStage);
-
       stageBox.addEventListener('keydown', function(e) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -571,7 +557,7 @@
           gridEl.focus({ preventScroll: true });
         }
       });
-      // select本来のEnter確定とchangeイベントが終わってから保存・移動する。
+      // select本来のEnter確定とchangeイベントが終わってから移動する (未変更ならそのまま次へ)。
       stageBox.addEventListener('keyup', function(e) {
         if (e.key !== 'Enter') return;
         e.preventDefault();
@@ -581,11 +567,11 @@
         var version = renderVersion;
         var code = cell.dataset.code;
         var pending = cell.stageSave;
-        var saved = pending && pending.code === code ? pending.promise : confirmStage();
+        var saved = (pending && pending.code === code) ? pending.promise : Promise.resolve(true);
         saved.then(function(ok) {
           if (!ok || request !== focusRequest || version !== renderVersion ||
-              cell.dataset.code !== code || !cell.stageSave || cell.stageSave.promise !== saved ||
-              !stageBox.contains(document.activeElement)) return;
+              cell.dataset.code !== code || !stageBox.contains(document.activeElement)) return;
+          if (pending && (!cell.stageSave || cell.stageSave.promise !== saved)) return;
           var next = cells[cells.indexOf(cell) + 1];
           if (next && !next.classList.contains('placeholder')) {
             next.querySelector('.stage-main-select').focus({ preventScroll: true });

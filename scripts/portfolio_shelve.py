@@ -205,6 +205,7 @@ MEMO_FIELDS = frozenset(
         "takaichi_sensitivity",   # 売買メモ (旧: 高市感応度)
         "last_research_update",   # 銘柄調査スプシでの更新日 (M/D 形式、年なし)
         "stage",                  # ステージ評価 (例: "1S", "2S(3T)", "3S")
+        "stage_override_llm",     # 人がステージ上書き/ベース番号を保存した時点の LLM ステージ (issue #580)
         "jukyu_chart",            # 需給チャートメモ (例: "月足低位ブレイク CWH")
     }
 )
@@ -693,6 +694,7 @@ def create_memo(
     takaichi_sensitivity: str = "",
     last_research_update: str = "",
     stage: str = "",
+    stage_override_llm: str = "",
     jukyu_chart: str = "",
 ) -> Dict[str, Any]:
     """手動メモ dict を生成する。"""
@@ -704,6 +706,7 @@ def create_memo(
         "takaichi_sensitivity": takaichi_sensitivity,
         "last_research_update": last_research_update,
         "stage": stage,
+        "stage_override_llm": stage_override_llm,
         "jukyu_chart": jukyu_chart,
     }
 
@@ -711,14 +714,16 @@ def create_memo(
 def _normalize_loaded_memo(memo: Any) -> Dict[str, Any]:
     """shelve から読み込んだ memo に新フィールドのデフォルトを補完する。
 
-    旧データに `gyoutai_themes` がない場合 `[]` を埋めて、UI/集計ヘルパーが
-    KeyError を踏まないようにする (issue #187 後方互換)。
+    旧データに `gyoutai_themes` や `stage_override_llm` がない場合を埋めて、
+    UI/集計ヘルパーが KeyError を踏まないようにする (issue #187, #580 後方互換)。
     """
     if not isinstance(memo, dict):
         return memo
     result = dict(memo)
     if "gyoutai_themes" not in result:
         result["gyoutai_themes"] = []
+    if "stage_override_llm" not in result:
+        result["stage_override_llm"] = ""
     return result
 
 
@@ -1502,7 +1507,7 @@ def _stage_history_entry(current_memo: Dict[str, Any],
     new = fields.get("stage", old)
     if new != old:
         kind = "change"
-    elif (old and not set(fields) - {"stage", "last_research_update"}
+    elif (old and not set(fields) - {"stage", "stage_override_llm", "last_research_update"}
           and fields.get("last_research_update", "") != (current_memo.get("last_research_update") or "")):
         kind = "confirm"
     else:
@@ -1527,15 +1532,20 @@ def append_stage_llm(code_s: str, entry: Dict[str, Any], *, db_path: Optional[st
             _append_list(db, f"{KEY_STAGE_LLM_PREFIX}{normalized}", dict(entry))
 
 
-def latest_stage_llm_map(*, db_path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """銘柄ごとの、LLM の最新の読み取り (issue #580)。読み取りの無い銘柄は含まない。"""
+def list_stage_llm_map(*, db_path: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """銘柄ごとの、LLM の読み取り履歴すべて (追記順、issue #580)。読み取りの無い銘柄は含まない。"""
     path = _resolve_db_path(db_path)
-    out: Dict[str, Dict[str, Any]] = {}
+    out: Dict[str, List[Dict[str, Any]]] = {}
     with ShelveDB(path) as db:
         for key, value in db.items(KEY_STAGE_LLM_PREFIX):
             if isinstance(value, list) and value:
-                out[key[len(KEY_STAGE_LLM_PREFIX):]] = dict(value[-1])
+                out[key[len(KEY_STAGE_LLM_PREFIX):]] = [dict(e) for e in value if isinstance(e, dict)]
     return out
+
+
+def latest_stage_llm_map(*, db_path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """銘柄ごとの、LLM の最新の読み取り (issue #580)。読み取りの無い銘柄は含まない。"""
+    return {code: hist[-1] for code, hist in list_stage_llm_map(db_path=db_path).items() if hist}
 
 
 def _add_weekdays(day: str, n: int) -> str:

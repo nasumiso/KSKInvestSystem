@@ -679,6 +679,37 @@ class TestUpdateMemoPost:
         rec = ps.get_record("6324", db_path=portfolio_db_path)
         assert rec["memo"]["stage"] == "1Sor3S"
 
+    def test_memo_stage_llm_primary_override_and_clear(self, client, portfolio_db_path):
+        """LLM 判定がある銘柄は明示保存で上書き、空送信 (—) で LLM 主表示に戻る (issue #580)"""
+        ps.append_stage_llm("6324", {
+            "week": "2026-11-30", "run_date": "2026-12-04",
+            "stage": "2S", "rationale": "上昇継続", "model": "claude-sonnet-5-5",
+        }, db_path=portfolio_db_path)
+
+        # 上書き保存: stage_override_llm に時点の LLM 値が入り、source=override で返る
+        resp = client.post(
+            "/portfolio/6324/memo",
+            data={"stage_s": "1Sor3S", "stage_t": ""},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["display"]["stage"] == "1Sor3S"
+        assert body["display"]["stage_info"]["source"] == "override"
+        assert ps.get_record("6324", db_path=portfolio_db_path)["memo"]["stage_override_llm"] == "2S"
+
+        # 空送信 (—): 上書き解除され、LLM 主表示へ戻る
+        resp2 = client.post(
+            "/portfolio/6324/memo",
+            data={"stage_s": "", "stage_t": ""},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        assert resp2.status_code == 200
+        body2 = resp2.get_json()
+        assert body2["display"]["stage"] == "2S"
+        assert body2["display"]["stage_info"]["source"] == "llm"
+        assert ps.get_record("6324", db_path=portfolio_db_path)["memo"]["stage_override_llm"] == ""
+
     def test_memo_empty_string_overwrites(self, client, portfolio_db_path):
         """空文字を明示送信したら "" に上書き (メモ削除扱い)"""
         ps.update_memo("6324", {"trade_idea": "GARP"}, db_path=portfolio_db_path)

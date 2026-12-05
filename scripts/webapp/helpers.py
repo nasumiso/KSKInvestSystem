@@ -2189,6 +2189,13 @@ def list_portfolio_with_indicators(
             topix_map = None
 
     exit_states_cache: Dict[str, Any] = {}
+    stage_llm_map: Dict[str, List[Dict[str, Any]]] = {}
+    if ps is not None:
+        try:
+            stage_llm_map = ps.list_stage_llm_map()
+        except Exception:  # noqa: BLE001
+            stage_llm_map = {}
+    import stage_llm
 
     rows: List[Dict[str, Any]] = []
     for rec in records:
@@ -2197,6 +2204,8 @@ def list_portfolio_with_indicators(
         row["stock_name"] = name_map.get(code_s, "") or rec.get("stock_name", "")  # 旧データ互換
         row["stock_name_prev"] = name_prev_map.get(code_s)  # issue #183
         row["overall_rating"] = rating_map.get(code_s, "")  # issue #199
+        row["stage_info"] = stage_llm.build_stage_info(rec.get("memo") or {}, stage_llm_map.get(code_s))
+        row["effective_stage"] = row["stage_info"]["stage"]
         stock = stock_map.get(code_s, {})
         row.update(_extract_indicators_for_portfolio(stock))
         row["exit_gauge"] = {"svg": "", "tooltip": ""}
@@ -2297,6 +2306,12 @@ def list_portfolio_with_indicators(
         rows.sort(key=lambda r: (
             (r.get("overall_rating") or "") == "",
             _RATING_SORT_ORDER.get(r.get("overall_rating") or "", 999),
+            r.get("code_s", ""),
+        ))
+    elif sort_key == "stage":
+        # 有効ステージ (LLM 主軸＋人上書き) の強い順 (2S 先頭、空は末尾)。
+        rows.sort(key=lambda r: (
+            *stage_llm.stage_sort_key(r.get("effective_stage") or ""),
             r.get("code_s", ""),
         ))
     else:
@@ -4695,7 +4710,7 @@ def compute_cell_styles(row: Dict[str, Any], today: Optional[date] = None) -> Di
             styles["last_research_update"] = bg("薄灰")
 
     # --- ステージ: 2S=濃黄 / 3S=水色 / 4S=青、2つ併存は左右分割 (強い順に左)
-    stage = (row.get("memo") or {}).get("stage") or ""
+    stage = row.get("effective_stage") if "effective_stage" in row else ((row.get("memo") or {}).get("stage") or "")
     stage_color_map = {"4S": "青", "3S": "水色", "2S": "濃黄"}
     stage_hits = [s for s in ("4S", "3S", "2S") if s in stage]
     if len(stage_hits) >= 2:

@@ -28,6 +28,7 @@ if _THIS_DIR not in sys.path:
 import ks_util  # noqa: E402
 import margin_estimate  # noqa: E402
 import portfolio_shelve as ps  # noqa: E402
+import stage_llm  # noqa: E402
 import trade_review  # noqa: E402
 from ks_util import log_print, log_warning  # noqa: E402
 
@@ -304,7 +305,8 @@ def build_review_dataset(*, today: str, generated_at: str,
                          strategy_histories: Dict[str, List[Dict[str, Any]]],
                          previous: Optional[Dict[str, Any]] = None,
                          closes: Optional[Dict[str, Dict[str, float]]] = None,
-                         stop_check: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                         stop_check: Optional[Dict[str, Any]] = None,
+                         stage_llm_histories: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
     """点検に渡す数字を作る (DB を読まない)。
 
     Args:
@@ -413,6 +415,24 @@ def build_review_dataset(*, today: str, generated_at: str,
         | {"total": (ratings.get(c) or {}).get("total")}
         for c in sorted(touched)}
 
+    # 保有各銘柄のステージ (LLM 主軸＋直近4週推移＋根拠、issue #580)
+    stages = {}
+    for r in records:
+        c = r["code_s"]
+        hist = (stage_llm_histories or {}).get(c) or []
+        latest_llm = hist[-1] if hist else None
+        resolved = stage_llm.resolve_stage(r.get("memo") or {}, latest_llm)
+        if resolved["stage"] or hist:
+            stages[c] = {
+                "stage": resolved["stage"],
+                "source": resolved["source"],
+                "llm_stage": resolved["llm_stage"],
+                "llm_week": resolved["llm_week"],
+                "history": stage_llm.format_history(hist, limit=4),
+                "rationale": resolved["llm_rationale"],
+                "override_expired": resolved["override_expired"],
+            }
+
     # 価格が取れない銘柄も _portfolio から落ちるので、株数は保有レコードから取る
     held_qty = {r["code_s"]: r.get("qty") or 0 for r in records}
     sold = sold_since(episodes, since)
@@ -452,6 +472,7 @@ def build_review_dataset(*, today: str, generated_at: str,
                                          and lot_over),
         },
         "hypothesis": {"stale_ratings": stale, "materials": materials},
+        "stages": stages,
         "upcoming": upcoming,
         "lots": lots,
         # 逆指値の突き合わせ (issue #626)。確認済みの玉は落とし、要約と直すべき玉だけ渡す
@@ -593,6 +614,7 @@ def _load_inputs() -> Dict[str, Any]:
         "previous": previous,
         "closes": closes,
         "stop_check": stop_orders.load_json("last_check.json"),
+        "stage_llm_histories": ps.list_stage_llm_map(),
     }
 
 
