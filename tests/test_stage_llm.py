@@ -54,27 +54,29 @@ def test_resolve_stage_expired_override_does_not_resurrect():
     )
 
 
-def _hist(*stages):
-    base = date(2026, 11, 2)
-    return [
-        {"week": (base + timedelta(weeks=i)).isoformat(),
-         "run_date": (base + timedelta(weeks=i, days=4)).isoformat(),
-         "stage": st}
-        for i, st in enumerate(stages)
-    ]
+def _hist(stages, gaps=(1, 1)):
+    d = date(2026, 11, 2)
+    out = []
+    for i, st in enumerate(stages):
+        if i > 0:
+            d = d + timedelta(weeks=gaps[i - 1])
+        out.append({"week": d.isoformat(), "run_date": (d + timedelta(days=4)).isoformat(), "stage": st})
+    return out
 
 
-@pytest.mark.parametrize("status, stages, expected_kind", [
-    ("1保", ("2S", "3S", "3S"), "deteriorated"),          # 2週連続で悪化確定
-    ("1保", ("2S~3S", "3S~4S", "4S"), "deteriorated"),    # 2S 系から 3S/4S 側へ 2 週連続
-    ("1保", ("2S~3S", "4S", "2S~3S"), None),              # 単発揺れ (6501 型) は無視
-    ("1保", ("4S", "4S", "4S"), None),                    # 既に悪化継続中は二重通知しない
-    ("2準", ("1S", "1S~2S", "2S"), "improved"),           # 非保有: 2週連続で好転確定
-    ("2準", ("1S", "2S", "1S"), None),                    # 非保有: 単発揺れは無視
-    ("2準", ("1S~2S", "2S", "2S"), None),                 # 非保有: 既に好転済みは二重通知しない
+@pytest.mark.parametrize("status, stages, gaps, expected_kind", [
+    ("1保", ("2S", "3S", "3S"), (1, 1), "deteriorated"),          # 2週連続で悪化確定
+    ("1保", ("2S~3S", "3S~4S", "4S"), (1, 1), "deteriorated"),    # 2S 系から 3S/4S 側へ 2 週連続
+    ("1保", ("2S", "3S", "3S"), (1, 2), "deteriorated"),          # 年末年始/GW の 1 週休場 (14日) は許容
+    ("1保", ("2S", "3S", "3S"), (1, 3), None),                    # 2 週以上の欠測 (11/9→11/30) は連続扱いしない
+    ("1保", ("2S~3S", "4S", "2S~3S"), (1, 1), None),              # 単発揺れ (6501 型) は無視
+    ("1保", ("4S", "4S", "4S"), (1, 1), None),                    # 既に悪化継続中は二重通知しない
+    ("2準", ("1S", "1S~2S", "2S"), (1, 1), "improved"),           # 非保有: 2週連続で好転確定
+    ("2準", ("1S", "2S", "1S"), (1, 1), None),                    # 非保有: 単発揺れは無視
+    ("2準", ("1S~2S", "2S", "2S"), (1, 1), None),                 # 非保有: 既に好転済みは二重通知しない
 ])
-def test_detect_stage_shift(status, stages, expected_kind):
-    shift = stage_llm.detect_stage_shift(_hist(*stages), status)
+def test_detect_stage_shift(status, stages, gaps, expected_kind):
+    shift = stage_llm.detect_stage_shift(_hist(stages, gaps), status)
     assert (shift["kind"] if shift else None) == expected_kind
 
 

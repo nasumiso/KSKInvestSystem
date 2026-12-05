@@ -240,6 +240,15 @@ def detect_stage_shift(entries: List[Dict[str, Any]], status: str) -> Optional[D
     if len(weekly) < 3:
         return None
     prev2, prev1, curr = weekly[-3], weekly[-2], weekly[-1]
+    # 欠測・対象外期間で複数週抜けた履歴は連続判定にしない (GW/年末年始の 1 週休場 = 14 日まで許容)
+    try:
+        d0 = date.fromisoformat(prev2["week"])
+        d1 = date.fromisoformat(prev1["week"])
+        d2 = date.fromisoformat(curr["week"])
+    except ValueError:
+        return None
+    if (d1 - d0).days > 14 or (d2 - d1).days > 14:
+        return None
     s0, s1, s2 = prev2["stage"], prev1["stage"], curr["stage"]
 
     if status == "1保":
