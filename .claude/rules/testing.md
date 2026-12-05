@@ -48,6 +48,7 @@ HTMLパーサー変更時は追加で `cd scripts && python shintakane.py --forc
 | `stop_orders.py` | `pytest tests/test_stop_orders.py tests/test_portfolio_review.py -v` |
 | `loss_harvest.py` | `pytest tests/test_loss_harvest.py -v` |
 | `import_portfolio_csv.py` | `pytest tests/test_import_portfolio_csv.py -v` |
+| `broker_fetch.py` | `pytest tests/test_broker_fetch.py tests/test_webapp_routes.py -k "broker_fetch or BulkImport" -v` |
 | `stock_ratings.py` | `pytest tests/test_stock_ratings.py -v` |
 | `trade_review.py` | `pytest tests/test_trade_review.py -v` |
 | `theme_breakout.py` | `pytest tests/test_theme_breakout.py tests/test_webapp_routes.py -v` |

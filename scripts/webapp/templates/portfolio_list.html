@@ -297,16 +297,28 @@
        class="dashboard-header-link"
        title="セクター別 RSスコア サマリー">📊 セクターサマリー</a>
 
-    {# issue #635: CSV取込の主導線。主ボタンで約定・注文照会 (逆指値)・保有を一括取込、▾ に手動のファイル選択 #}
+    {# issue #636: CSV取込の主導線。主ボタンで MBA の Playwright が楽天の CSV を落とし、一括取込 (#635) へ進む。
+       ▾ に 楽天+SBI・クイック一括取込 (Downloads から)・手動のファイル選択。自動取得が壊れても ▾ から逃げられる #}
     <div class="csv-import-split">
-      <form method="post" action="{{ url_for('portfolio.csv_import_bulk') }}"
-            onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = '取込中…';">
+      {# 取得はログイン待ちで数分かかるので新しいタブで処理し、このタブはそのまま使えるようにする。終わると新しいタブに差分プレビューが出る #}
+      <form method="post" action="{{ url_for('portfolio.csv_import_fetch') }}" class="csv-import-busy" target="_blank"
+            data-busy="別タブで取得中 (MBA でログイン)">
         <button type="submit" class="outline"
-                title="MBA のダウンロードフォルダから、未取込の約定・注文照会 (逆指値)・保有の CSV をまとめて取り込みます (保有は差分プレビューで止まります)">クイック一括取込</button>
+                title="MBA にブラウザを開き、楽天にログインすると保有・建玉・取引履歴・注文照会の CSV を落として一括取込に進みます (保有は差分プレビューで止まります)">楽天CSV取込</button>
       </form>
       <details class="csv-import-menu">
-        <summary role="button" class="outline" title="ファイルを選んで取り込む">▾</summary>
+        <summary role="button" class="outline" title="SBI も取る・Downloads から取り込む・ファイルを選ぶ">▾</summary>
         <div>
+          <form method="post" action="{{ url_for('portfolio.csv_import_fetch') }}" class="csv-import-busy" target="_blank"
+                data-busy="別タブで取得中 (MBA でログイン)">
+            <input type="hidden" name="sbi" value="1">
+            <button type="submit">楽天 + SBI を取込</button>
+            <span>楽天のあと SBI のログイン画面も開きます</span>
+          </form>
+          <form method="post" action="{{ url_for('portfolio.csv_import_bulk') }}" class="csv-import-busy" data-busy="取込中…">
+            <button type="submit">クイック一括取込</button>
+            <span>MBA のダウンロードフォルダにある CSV (約定・注文照会・保有) をまとめて取り込みます</span>
+          </form>
           {# ファイルを選んだ時点で送信する (選択後にもう1クリックさせない) #}
           <form method="post" action="{{ url_for('portfolio.csv_import_preview') }}" enctype="multipart/form-data"
                 onchange="this.submit();">
@@ -329,6 +341,22 @@
         </div>
       </details>
     </div>
+    <script>
+      // 押したら無効にして二重送信を防ぐ (取得・取込は数秒〜数分かかる)。
+      // 取得は別タブで進むので、このタブではボタンを主ボタンの位置に「取得中」と出し、メニューを閉じる。
+      // もう一度取りたいときはこのページを読み込み直す
+      document.querySelectorAll('form.csv-import-busy').forEach(function (form) {
+        form.addEventListener('submit', function () {
+          // 送信を先に済ませてから無効にする (submit 中に disabled にすると送られないブラウザがある)
+          setTimeout(function () {
+            document.querySelectorAll('form.csv-import-busy button').forEach(function (b) { b.disabled = true; });
+            document.querySelector('.csv-import-split > form > button').textContent = form.dataset.busy;
+            var menu = form.closest('details');
+            if (menu) menu.removeAttribute('open');
+          }, 0);
+        });
+      });
+    </script>
     <button type="button" id="toggle-manage-mode">管理</button>
 
   </div>

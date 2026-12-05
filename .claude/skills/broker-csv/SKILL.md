@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # 証券会社の CSV の取得と取り込み (/broker-csv)
 
+WebApp の保有タブの「楽天CSV取込」(MBA の Playwright で落とす、issue #636) が動くときはそちらを先に使う。このスキルは、画面変更などでそれが止まったときの予備。
+
 `/broker-csv` は楽天だけ、`/broker-csv sbi` は楽天と SBI の両方 (SBI は指示したときだけ。普段の売買はほぼ楽天)。issue #614 で 2026-11-29 に1回通した手順。
 
 ## 線引き
