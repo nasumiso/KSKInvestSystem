@@ -420,17 +420,16 @@ def build_review_dataset(*, today: str, generated_at: str,
     for r in records:
         c = r["code_s"]
         hist = (stage_llm_histories or {}).get(c) or []
-        latest_llm = hist[-1] if hist else None
-        resolved = stage_llm.resolve_stage(r.get("memo") or {}, latest_llm)
-        if resolved["stage"] or hist:
+        info = stage_llm.build_stage_info(r.get("memo") or {}, hist)
+        if info["stage"] or hist:
             stages[c] = {
-                "stage": resolved["stage"],
-                "source": resolved["source"],
-                "llm_stage": resolved["llm_stage"],
-                "llm_week": resolved["llm_week"],
-                "history": stage_llm.format_history(hist, limit=4),
-                "rationale": resolved["llm_rationale"],
-                "override_expired": resolved["override_expired"],
+                "stage": info["stage"],
+                "source": info["source"],
+                "llm_stage": info["llm_stage"],
+                "llm_week": info["llm_week"],
+                "history": info["history"],
+                "rationale": info["llm_rationale"],
+                "override_expired": info["override_expired"],
             }
 
     # 価格が取れない銘柄も _portfolio から落ちるので、株数は保有レコードから取る

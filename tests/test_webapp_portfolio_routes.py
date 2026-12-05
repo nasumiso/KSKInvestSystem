@@ -697,7 +697,7 @@ class TestUpdateMemoPost:
         assert body["display"]["stage"] == "1Sor3S"
         assert body["display"]["stage_info"]["source"] == "override"
         assert body["display"]["last_research_update"] == "12/5"
-        assert ps.get_record("6324", db_path=portfolio_db_path)["memo"]["stage_override_llm"] == "2S"
+        assert ps.get_record("6324", db_path=portfolio_db_path)["memo"]["stage_override_llm"] == "2S@2026-11-30"
 
         # 空送信 (—): 上書き解除され、LLM 主表示と LLM 判定日 (12/4) に戻る (手動更新日は書き換えない)
         resp2 = client.post(

@@ -40,6 +40,20 @@ def test_resolve_stage(memo, llm_stage, expected_stage, expected_source, expecte
     )
 
 
+def test_resolve_stage_expired_override_does_not_resurrect():
+    """4S→3S→4S と一度失効した上書きは、LLM が元の 4S に戻っても復活しない"""
+    memo = {"stage": "2S", "stage_override_llm": "4S@2026-11-16"}
+    entries = [
+        {"week": "2026-11-16", "run_date": "2026-11-20", "stage": "4S"},
+        {"week": "2026-11-23", "run_date": "2026-11-27", "stage": "3S"},
+        {"week": "2026-11-30", "run_date": "2026-12-04", "stage": "4S"},
+    ]
+    info = stage_llm.build_stage_info(memo, entries)
+    assert (info["stage"], info["source"], info["override_expired"], info["caution_for_buy"]) == (
+        "4S", "llm", True, True
+    )
+
+
 def _hist(*stages):
     base = date(2026, 11, 2)
     return [

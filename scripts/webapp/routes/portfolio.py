@@ -1379,13 +1379,14 @@ def update_memo(code_s: str):
         return _redirect_with_return_query(code_s=code_s)
 
     fields = _extract_memo_fields_from_form(request.form)
-    # issue #580: ステージを明示保存したときは、その時点の LLM ステージを上書きの基準として残す。
+    # issue #580: ステージを明示保存したときは、その時点の LLM 判定 ('<stage>@<week>') を上書きの基準として残す。
     # 空 (—) に戻したとき、または LLM と完全に同じ値を選び直したときは上書きを解除する。
     if "stage" in fields and "stage_override_llm" not in request.form:
         if fields["stage"]:
+            import stage_llm
             latest_llm = ps.latest_stage_llm_map().get(ps.normalize_code_s(code_s))
             llm_stage = (latest_llm or {}).get("stage") or ""
-            fields["stage_override_llm"] = "" if fields["stage"] == llm_stage else llm_stage
+            fields["stage_override_llm"] = "" if fields["stage"] == llm_stage else stage_llm.override_anchor(latest_llm)
         else:
             fields["stage_override_llm"] = ""
 

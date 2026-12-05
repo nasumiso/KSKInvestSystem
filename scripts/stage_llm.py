@@ -100,13 +100,23 @@ def is_caution_for_buy(stage: str) -> bool:
     return bool(nums & {"3S", "4S"}) and "2S" not in nums
 
 
-def resolve_stage(memo: Optional[Dict[str, Any]], llm: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def override_anchor(llm: Optional[Dict[str, Any]]) -> str:
+    """上書き保存時点の LLM 判定を '<stage>@<week>' 形式の基準値にする。"""
+    st = ((llm or {}).get("stage") or "").strip()
+    if not st:
+        return ""
+    wk = ((llm or {}).get("week") or "").strip()
+    return f"{st}@{wk}" if wk else st
+
+
+def resolve_stage(memo: Optional[Dict[str, Any]], llm: Optional[Dict[str, Any]],
+                  entries: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """表示・色付け・ソートに使う有効ステージを決める (LLM 主軸＋人の例外上書き)。
 
     - LLM 未取得の銘柄 (週足44週未満・対象外) は memo.stage をフォールバック表示する。
-    - 人が明示的にステージを保存したとき、その時点の LLM ステージを stage_override_llm に残す。
-      LLM のステージ番号集合がその値から変わっていない間だけ人の値を優先し、LLM が別の
-      ステージへ動いたら自動で LLM 主表示へ戻す (古い上書きが腐るのを防ぐ)。
+    - 人が明示的にステージを保存したとき、その時点の LLM 判定を stage_override_llm
+      ('<stage>@<week>') に残す。上書き時点の週以降の履歴で一度でも別ステージへ動いていれば
+      失効とし、その後に元のステージへ戻っても復活させない。
     - ベース番号のみを付けた場合 (LLM とステージ番号集合が同じ) は source="llm" とし、
       異議上書きとは区別する。
     """
@@ -127,7 +137,14 @@ def resolve_stage(memo: Optional[Dict[str, Any]], llm: Optional[Dict[str, Any]])
         return {**base, "stage": human, "source": "human" if human else ""}
 
     if human and anchor:
-        if stage_numbers(anchor) == stage_numbers(llm_stage):
+        anchor_stage, anchor_week = (anchor.split("@", 1) if "@" in anchor else (anchor, ""))
+        anchor_nums = stage_numbers(anchor_stage)
+        if entries and anchor_week:
+            since = [e for e in _dedup_weekly(entries) if e["week"] >= anchor_week]
+            unchanged = bool(since) and all(stage_numbers(e["stage"]) == anchor_nums for e in since)
+        else:
+            unchanged = anchor_nums == stage_numbers(llm_stage)
+        if unchanged:
             src = "llm" if stage_numbers(human) == stage_numbers(llm_stage) else "override"
             return {**base, "stage": human, "source": src}
         return {**base, "stage": llm_stage, "source": "llm", "override_expired": True}
@@ -160,8 +177,9 @@ def build_stage_info(memo: Optional[Dict[str, Any]],
                      entries: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
     """画面表示・買いダイアログ用のステージ情報を組み立てる (issue #580)。"""
     hist = list(entries or [])
-    latest = hist[-1] if hist else None
-    resolved = resolve_stage(memo, latest)
+    weekly = _dedup_weekly(hist)
+    latest = weekly[-1] if weekly else (hist[-1] if hist else None)
+    resolved = resolve_stage(memo, latest, entries=hist)
     week = resolved["llm_week"]
     week_md = f"{int(week[5:7])}/{int(week[8:10])}" if len(week) == 10 else ""
     run_date = ((latest or {}).get("run_date") or "").strip()
