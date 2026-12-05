@@ -409,7 +409,8 @@ def render_markdown(result: Dict[str, Any], basis: Dict[str, str]) -> str:
     out.append("| 状態 | 銘柄 (戦略) | 口座 | 株数 (守られている) | 入れる値 | 入っている発動値 | 損切りライン | MA | 期限が近い |")
     out.append("|---|---|---|---|---|---|---|---|---|")
     order = {s: i for i, s in enumerate(STATUSES)}
-    for i in sorted(result["items"], key=lambda x: (order[x["status"]], x["code_s"])):
+    # 同じ状態の中では信用を先に出す (逆指値を入れる優先度の順)
+    for i in sorted(result["items"], key=lambda x: (order[x["status"]], x["kind"] != "信用", x["code_s"])):
         ma = f"{i['ma_label']} {_yen(i['ma_value'])}" if i.get("ma_value") else "-"
         if i["status"] in ("covered", "unconfirmed") or not i["need_qty"]:
             put = ""
