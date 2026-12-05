@@ -29,8 +29,10 @@ DOWNLOADS_DIR = os.path.expanduser("~/Downloads")
 LOGIN_TIMEOUT_SEC = 180
 # 画面遷移・ダウンロードを待つ時間 (ミリ秒)
 STEP_TIMEOUT_MS = 30_000
-# MBA 上のリポジトリの場所 (ホームからの相対)。Downloads と同じく運用前提で固定する
-REMOTE_REPO = "dev/shintakane"
+# MBA 上で起動する場所 (ホームからの相対)。開発用の ~/dev/shintakane はブランチが変わるので、
+# main 専用の worktree を使う。Python は開発用チェックアウトの .venv を借りる (worktree には .venv が無い)
+REMOTE_REPO = "dev/shintakane-fetch"
+REMOTE_PYTHON = "~/dev/shintakane/.venv/bin/python"
 
 RAKUTEN_TOP = "https://www.rakuten-sec.co.jp/"
 RAKUTEN_HOME_URL = "**member.rakuten-sec.co.jp/app/home.do**"
@@ -197,7 +199,7 @@ def fetch_on_mba(sbi: bool) -> Dict[str, Any]:
     if remote:
         host = remote.split(":", 1)[0]
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host,
-               f"cd {REMOTE_REPO}/scripts && ../.venv/bin/python " + " ".join(script_args)]
+               f"cd {REMOTE_REPO}/scripts && {REMOTE_PYTHON} " + " ".join(script_args)]
     else:
         cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), script_args[0])] \
             + script_args[1:]
