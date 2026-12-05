@@ -841,7 +841,7 @@ def _bulk_import_summary(trade_results: list, check: Optional[dict], check_error
     取得した時点と対象の範囲を明示し、今回取り直していない情報 (前回と同じ注文照会、
     今回の CSV が無い楽天の保有ソース) は warn で区別する。SBI の玉は注文を取らないので常に未確認だが、
     毎回同じ行になるので出さない (逆指値の件数の「未確認」に入る)。
-    逆指値の詳細 (入れる値) は stop_orders.py check の報告と /portfolio-review が受け持つ。
+    逆指値が漏れている玉は、1玉1行で入れる値まで出す (issue #640。取り込み直後に入れられるように)。
     """
     lines = []
     ok = [r for r in trade_results if r["stats"]]
@@ -867,6 +867,12 @@ def _bulk_import_summary(trade_results: list, check: Optional[dict], check_error
         f"逆指値: カバー率 (金額) {f'{cov:.0f}%' if cov is not None else '-'} / "
         f"逆指値なし {c['missing']}・無効だけ {c['inactive_only']}・株数不足 {c['short']}・"
         f"確認済み {c['covered']}・未確認 {c['unconfirmed']} / 期限7日以内 {check['expiring']}")})
+    import stop_orders
+    for i in stop_orders.leak_items(check):
+        nisa = "(NISA)" if i["account_class"] == "NISA" else ""
+        lines.append({"level": "alert", "text": (
+            f"逆指値 ({stop_orders.STATUS_LABEL[i['status']]}): {i['code_s']} {i['stock_name']} "
+            f"{i['broker']}{i['kind']}{nisa} {i['qty']}株 → 入れる値 {stop_orders.suggestion_text(i)}")})
     # ETF は戦略を持たない (record に入らない、#605) ので、毎回出る警告にしない
     unknown = [x for x in check["strategy_unknown"] if not ps.is_etf_code(x["code_s"])]
     if unknown:
@@ -897,6 +903,41 @@ def _bulk_import_summary(trade_results: list, check: Optional[dict], check_error
         lines.append({"level": "ok", "text": "保有: 今回の CSV で突き合わせ " + "、".join(fresh)})
     if stale:
         lines.append({"level": "warn", "text": "保有: 今回取得なし " + "、".join(stale)})
+    return lines
+
+
+_COMMITMENT_TEXT = {
+    "not_done": "まだ売っていない", "partial": "一部だけ売った", "held_after_break": "線を割ったが持っている",
+    "earnings_passed": "決算を過ぎた。決めた扱いどおりか確かめる",
+    "deadline_passed": "期限を過ぎた。決めた扱いどおりか確かめる",
+}
+_ACTION_TEXT = {"cut": "切る", "reduce": "減らす", "hold": "持つ", "sell_order": "維持率で売る順の先頭"}
+
+
+def _commitment_lines(search_dir: str, today: str) -> List[dict]:
+    """直近の点検の約束のうち、守られていないもの (alert) と確かめること (warn) を行にする (issue #640)。
+
+    保有は今回の残高 CSV を重ねたもの、売りは取り込んだ後の約定で数える。失敗しても取り込みは止めない。
+    """
+    import portfolio_review
+    try:
+        result = portfolio_review.unkept_commitments(search_dir, today)
+    except Exception as e:  # noqa: BLE001 - 点検の JSON や DB が読めなくても取り込みは続ける
+        log_error(f"portfolio: 点検の約束の照合に失敗: {e}")
+        return [{"level": "warn", "text": f"点検の約束を確かめられませんでした: {e}"}]
+    if result is None:
+        return []
+    d = datetime.date.fromisoformat(result["date"])
+    head = f"点検 ({d.month}/{d.day})"
+    lines = []
+    for level, key, label in (("alert", "unkept", "の約束"), ("warn", "to_check", "で確かめること")):
+        for r in result[key]:
+            what = _ACTION_TEXT.get(r["action"], r["action"]) + (f" {r['qty']}株" if r.get("qty") else "")
+            lines.append({"level": level, "text": (
+                f"{head} {label}: {r['code_s']} {r['stock_name']} ({what}) → {_COMMITMENT_TEXT[r['status']]}"
+                f" (反映前の保有で {r.get('held_qty', '-')}株)").replace("  ", " ")})
+    if not lines:
+        lines.append({"level": "ok", "text": f"{head} の約束: 守られていないものはありません"})
     return lines
 
 
@@ -966,8 +1007,9 @@ def _bulk_import(lead: List[dict]):
         return redirect(url_for("portfolio.dashboard"))
     trade_results = import_unimported_trade_csvs(search_dir)
     check, check_error = _run_stop_order_check(search_dir, place)
-    summary = lead + _bulk_import_summary(trade_results, check, check_error,
-                                          datetime.datetime.now(ps.JST).date().isoformat())
+    today = datetime.datetime.now(ps.JST).date().isoformat()
+    summary = (lead + _bulk_import_summary(trade_results, check, check_error, today)
+               + _commitment_lines(search_dir, today))
 
     found = csv_import.find_unimported_csvs(search_dir)
     if not found:

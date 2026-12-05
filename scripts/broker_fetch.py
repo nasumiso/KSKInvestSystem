@@ -10,8 +10,10 @@ MBA で動く。運用機の WebApp の「楽天CSV取込」が SSH 越しに起
   ブラウザ (MBA の Google Chrome) は毎回まっさらなプロファイルで開き、cookie も残さない
 - 押すのは下の手順に書いた一覧・タブ・表示・CSV 保存だけ。注文・訂正・取消・振替・設定の画面には入らない
 
-結果は標準出力の最後の行に JSON で出す:
+結果は標準出力に JSON の1行で出す:
     {"ok": bool, "files": [保存したファイル名], "failed_step": str|null, "error": str|null}
+全部落とせたときは、その行を出した後も楽天のタブを信用建玉一覧に戻して開いたままにし、人が閉じるまで
+(上限 HOLD_SEC) 待つ。人はそこの「返済」から逆指値を入れる (/broker-csv スキルの最後と同じ、issue #640)。
 
     python broker_fetch.py [--sbi]          # MBA で直接
     fetch_on_mba(sbi)                       # WebApp から (KS_QUICK_IMPORT_REMOTE の機械で起動)
@@ -22,7 +24,8 @@ import json
 import os
 import subprocess
 import sys
-from typing import Any, Dict, List
+import threading
+from typing import Any, Callable, Dict, List, Optional
 
 DOWNLOADS_DIR = os.path.expanduser("~/Downloads")
 # ログインを待つ時間 (秒)。2段階認証を含めて人が入れる時間
@@ -59,6 +62,7 @@ class _Fetcher:
         self.downloads_dir = downloads_dir
         self.files: List[str] = []
         self.step = ""
+        self.margin_url: Optional[str] = None
 
     def save(self, click) -> None:
         """click() で始まるダウンロードを受けて Downloads に保存する。"""
@@ -94,6 +98,9 @@ class _Fetcher:
 
         self.step = "楽天: 信用建玉一覧"
         self.link("信用建玉一覧").click()
+        # 最後にここへ戻るため控える。注文照会の画面には「口座管理」のメニューが無いので、
+        # 同じログインの間だけ有効な URL (BV_SessionID 入り) で戻る
+        self.margin_url = page.url
         self.save(lambda: page.get_by_text("CSV保存", exact=True).first.click())
 
         # 建玉の画面から取引履歴へ直接進む (注文照会の画面には「口座管理」のリンクが無いので、この順にする)
@@ -145,13 +152,34 @@ class _Fetcher:
         self.save(lambda: page.locator(csv_link).first.click())
 
 
+# 取得のあと、楽天の信用建玉一覧を開いたまま待つ上限 (秒)。その間に人が「返済」から逆指値を入れる (issue #640)
+HOLD_SEC = 30 * 60
+
 # --debug のとき、止まった後にブラウザを開いたまま待つ時間 (秒) と、外からつなぐポート (MBA の中だけ)
 DEBUG_HOLD_SEC = 15 * 60
 DEBUG_PORT = 9222
 
 
-def fetch(sbi: bool, downloads_dir: str = DOWNLOADS_DIR, debug: bool = False) -> Dict[str, Any]:
+def _hold_on_margin_list(page, margin_url: Optional[str]) -> None:
+    """楽天のタブを信用建玉一覧に戻し、人がタブかブラウザを閉じるまで (上限 HOLD_SEC) 開いておく。
+
+    /broker-csv スキルの最後と同じ導線 (issue #640)。戻れなくても取得の結果は変わらないので、例外は握る。
+    """
+    try:
+        page.bring_to_front()
+        if margin_url:
+            page.goto(margin_url)
+        page.wait_for_event("close", timeout=HOLD_SEC * 1000)
+    except Exception:  # noqa: BLE001 - 閉じられた・時間切れ・戻れなかった、のどれでもブラウザを閉じて終える
+        pass
+
+
+def fetch(sbi: bool, downloads_dir: str = DOWNLOADS_DIR, debug: bool = False,
+          report: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     """画面ありのブラウザを開き、ログインを待って CSV を落とす。途中で失敗しても落とせた分は残す。
+
+    report を渡すと、全部落とせたときに結果を report に渡してから、楽天の信用建玉一覧を開いたまま待つ
+    (WebApp はこの結果で取り込みに進み、人はその間に逆指値を入れる)。
 
     debug: セレクタを直すとき用。Chrome のデバッグ用ポートを開け、止まったらブラウザを閉じずに
     DEBUG_HOLD_SEC 待つ (その間に connect_over_cdp でつないでページの作りを調べる。ログインし直さずに済む)。
@@ -167,13 +195,18 @@ def fetch(sbi: bool, downloads_dir: str = DOWNLOADS_DIR, debug: bool = False) ->
         browser = p.chromium.launch(channel="chrome", headless=False, args=args)
         context = browser.new_context(accept_downloads=True)
         context.set_default_timeout(STEP_TIMEOUT_MS)
-        fetcher = _Fetcher(context.new_page(), downloads_dir)
+        rakuten_page = context.new_page()
+        fetcher = _Fetcher(rakuten_page, downloads_dir)
         try:
             fetcher.rakuten()
             if sbi:
                 fetcher.page = context.new_page()
                 fetcher.sbi()
-            return {"ok": True, "files": fetcher.files, "failed_step": None, "error": None}
+            result = {"ok": True, "files": fetcher.files, "failed_step": None, "error": None}
+            if report:
+                report(result)
+                _hold_on_margin_list(rakuten_page, fetcher.margin_url)
+            return result
         except Exception as e:  # noqa: BLE001 - どの段で止まったかを返し、落とせた分は取り込ませる
             result = {"ok": False, "files": fetcher.files, "failed_step": fetcher.step,
                       "error": str(e).splitlines()[0][:200] if str(e) else type(e).__name__}
@@ -185,13 +218,17 @@ def fetch(sbi: bool, downloads_dir: str = DOWNLOADS_DIR, debug: bool = False) ->
                 time.sleep(DEBUG_HOLD_SEC)
             return result
         finally:
-            browser.close()
+            try:
+                browser.close()
+            except Exception:  # noqa: BLE001 - 人がブラウザごと閉じた後
+                pass
 
 
 def fetch_on_mba(sbi: bool) -> Dict[str, Any]:
     """WebApp から呼ぶ。KS_QUICK_IMPORT_REMOTE の機械 (MBA) で fetch を起動し、結果を返す。
 
-    未設定なら WebApp が動く機械で起動する (開発機)。ログインを待つので、終わるまで数分かかる。
+    未設定なら WebApp が動く機械で起動する (開発機)。ログインを待つので、返るまで数分かかる。
+    結果の JSON 行が来た時点で返し、ブラウザを開いたまま待つ取得スクリプトの終了は待たない。
     """
     script_args = ["broker_fetch.py"] + (["--sbi"] if sbi else [])
     timeout = (LOGIN_TIMEOUT_SEC + 120) * (2 if sbi else 1)
@@ -203,14 +240,36 @@ def fetch_on_mba(sbi: bool) -> Dict[str, Any]:
     else:
         cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), script_args[0])] \
             + script_args[1:]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    timed_out = threading.Event()
+
+    def kill():
+        timed_out.set()
+        proc.kill()
+
+    timer = threading.Timer(timeout, kill)
+    timer.start()
+    seen: List[str] = []
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as e:
-        raise BrokerFetchError(f"{timeout} 秒で終わりませんでした") from e
-    lines = [ln for ln in (proc.stdout or "").splitlines() if ln.startswith("{")]
-    if not lines:
-        raise BrokerFetchError((proc.stderr or proc.stdout or f"終了コード {proc.returncode}").strip()[-200:])
-    return json.loads(lines[-1])
+        # 結果の JSON 行が来たら返す。取得が済んだ後もブラウザは信用建玉一覧を開いたまま残る (人が閉じるまで)
+        for line in proc.stdout:
+            if line.startswith("{"):
+                threading.Thread(target=_drain, args=(proc,), daemon=True).start()
+                return json.loads(line)
+            seen.append(line)
+        proc.wait()
+    finally:
+        timer.cancel()
+    if timed_out.is_set():
+        raise BrokerFetchError(f"{timeout} 秒で終わりませんでした")
+    raise BrokerFetchError(("".join(seen) or f"終了コード {proc.returncode}").strip()[-200:])
+
+
+def _drain(proc: subprocess.Popen) -> None:
+    """結果を返した後の残りの出力を読み捨て、終了を待って回収する (ゾンビを残さない)。"""
+    for _ in proc.stdout:
+        pass
+    proc.wait()
 
 
 def main(argv=None) -> int:
@@ -219,9 +278,17 @@ def main(argv=None) -> int:
     parser.add_argument("--debug", action="store_true",
                         help="セレクタを直すとき用。止まったらブラウザを開いたまま待ち、外からつなげるようにする")
     args = parser.parse_args(argv)
-    result = fetch(args.sbi, debug=args.debug)
-    # WebApp が最後の行を JSON として読む。ログ (ks_util) は使わず、この1行だけを出す
-    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    reported = []
+
+    def report(result: Dict[str, Any]) -> None:
+        # WebApp が { で始まる行を JSON として読む。ログ (ks_util) は使わず、この1行だけを出す
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+        reported.append(True)
+
+    result = fetch(args.sbi, debug=args.debug, report=report)
+    if not reported:
+        report(result)
     return 0 if result["ok"] else 1
 
 

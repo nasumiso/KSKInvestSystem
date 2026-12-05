@@ -201,6 +201,18 @@ def trigger_text(t: Dict[str, Any]) -> str:
     return f"前回 ({d.month}/{d.day}) 以降に " + "・".join(parts)
 
 
+def sold_since(episodes: List[Dict[str, Any]], since: str) -> Dict[str, float]:
+    """since より後の売り (返済) の株数 {code_s: 株数}。空売りの玉と現引は数えない。"""
+    sold: Dict[str, float] = {}
+    for ep in episodes:
+        if ep.get("is_short"):
+            continue
+        for f in ep["fills"]:
+            if f["side"] == "sell" and f["trade_date"] > since and f.get("trade_kind") != "現引":
+                sold[ep["code_s"]] = sold.get(ep["code_s"], 0) + f["qty"]
+    return sold
+
+
 def check_previous(previous: Optional[Dict[str, Any]], today: str, held_qty: Dict[str, float],
                    sold_qty: Dict[str, float], closes: Dict[str, Dict[str, float]],
                    exposure_history: List[Dict[str, Any]],
@@ -403,13 +415,7 @@ def build_review_dataset(*, today: str, generated_at: str,
 
     # 価格が取れない銘柄も _portfolio から落ちるので、株数は保有レコードから取る
     held_qty = {r["code_s"]: r.get("qty") or 0 for r in records}
-    sold = {}
-    for ep in episodes:
-        if ep.get("is_short"):
-            continue
-        for f in ep["fills"]:
-            if f["side"] == "sell" and f["trade_date"] > since and f.get("trade_kind") != "現引":
-                sold[ep["code_s"]] = sold.get(ep["code_s"], 0) + f["qty"]
+    sold = sold_since(episodes, since)
 
     return {
         "date": today,
@@ -588,6 +594,72 @@ def _load_inputs() -> Dict[str, Any]:
         "closes": closes,
         "stop_check": stop_orders.load_json("last_check.json"),
     }
+
+
+def split_commitments(checked: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """check_previous の結果を、守られていない約束 (unkept) と人が確かめること (to_check) に分ける (issue #640)。
+
+    もう持っていない銘柄はどちらにも入れない。案のまま (proposed) の線は約束に数えないので、
+    割っていても違反と書かずに to_check に回す。
+    """
+    if checked is None:
+        return None
+    unkept, to_check = [], []
+    for row in checked["holdings"]:
+        if not row["held_qty"]:
+            continue
+        status = row.get("status")
+        proposed = bool((row.get("exit") or {}).get("proposed"))
+        if status in ("not_done", "partial") or (status == "held_after_break" and not proposed):
+            unkept.append(row)
+        elif status in ("earnings_passed", "deadline_passed") or status == "held_after_break":
+            to_check.append(row)
+    order = checked.get("sell_order")
+    if order and order["triggered_date"] and order["codes"] and not order["codes"][0]["sold_qty"]:
+        unkept.append({"code_s": order["codes"][0]["code_s"], "stock_name": "", "action": "sell_order",
+                       "status": "not_done", "qty": order["codes"][0]["qty"],
+                       "triggered_date": order["triggered_date"],
+                       "trigger_margin_rate": order["trigger_margin_rate"]})
+    return {"date": checked["date"], "unkept": unkept, "to_check": to_check}
+
+
+def unkept_commitments(search_dir: str, today: str) -> Optional[Dict[str, Any]]:
+    """直近の点検の約束を、今回の残高 CSV を重ねた保有と取り込み後の約定で照合する (一括取込用、issue #640)。
+
+    WebApp を待たせないよう yfinance は呼ばず、終値は stocks_shelve の price_log (直近30営業日) から作る。
+    """
+    import exposure_guide
+    import gyoseki
+    import stop_orders
+    from webapp import helpers, trade_episodes
+
+    previous = latest_review()
+    if not previous:
+        return None
+    since = previous["date"]
+    holdings, _ = stop_orders.current_holdings(search_dir)
+    held_qty: Dict[str, float] = {}
+    for h in holdings:
+        if h.get("kind") == "信用売建":
+            continue
+        held_qty[h["code_s"]] = held_qty.get(h["code_s"], 0) + (h.get("qty") or 0)
+    decisions = previous.get("decisions") or {}
+    codes = sorted({d["code_s"] for d in decisions.get("holdings") or []})
+    stocks = helpers._bulk_get_stock_data(codes)
+    closes = {}
+    for c in codes:
+        stock = stocks.get(c) if isinstance(stocks.get(c), dict) else {}
+        closes[c] = {str(e[0])[:10]: e[1] for e in stock.get("price_log") or []
+                     if isinstance(e, (tuple, list)) and len(e) >= 2 and isinstance(e[1], (int, float))}
+    checked = check_previous(previous, today, held_qty,
+                             sold_since(trade_episodes.build_fill_episodes(), since), closes,
+                             exposure_guide._load_exposure_log()["history"],
+                             {c: gyoseki.load_kessan_dates(c)["kessan"] for c in codes})
+    for row in checked["holdings"]:
+        stock = stocks.get(row["code_s"])
+        if not row["stock_name"] and isinstance(stock, dict):
+            row["stock_name"] = stock.get("stock_name", "")
+    return split_commitments(checked)
 
 
 def main() -> int:
