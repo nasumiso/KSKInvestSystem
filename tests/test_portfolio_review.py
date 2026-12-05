@@ -67,6 +67,30 @@ def test_前回の約束を約定と終値と維持率で照合する():
     assert (result["due"], result["done"]) == (4, 1)
 
 
+def test_一括取込では守られていない約束と確かめることを分け_もう持っていない銘柄は出さない():
+    previous = {"date": "2026-11-15", "decisions": {
+        "holdings": [
+            {"code_s": "A", "action": "cut"},                                             # 売っていない
+            {"code_s": "B", "action": "cut"},                                             # 全部売った
+            {"code_s": "C", "action": "hold", "exit": {"type": "price", "price": 1000}},  # 確定の線を割って保持
+            {"code_s": "G", "action": "hold", "exit": {"type": "price", "price": 1000, "proposed": True}},
+            {"code_s": "E", "action": "hold", "exit": {"type": "earnings"}},             # 決算を過ぎた
+            {"code_s": "H", "action": "hold", "exit": {"type": "earnings"}},             # 決算後に全部売った
+        ],
+        "sell_order": {"trigger_margin_rate": 50, "codes": [{"code_s": "F", "qty": 100}]},
+    }}
+    checked = portfolio_review.check_previous(
+        previous, "2026-12-05", held_qty={"A": 100, "C": 100, "G": 100, "E": 100, "F": 100},
+        sold_qty={"B": 100, "H": 100}, closes={"C": {"2026-12-01": 900.0}, "G": {"2026-12-01": 900.0}},
+        exposure_history=[{"date": "2026-12-01", "margin_rate_pct": 48.0}],
+        kessan_dates={"E": ["2026-11-20"], "H": ["2026-11-20"]})
+
+    result = portfolio_review.split_commitments(checked)
+
+    assert [r["code_s"] for r in result["unkept"]] == ["A", "C", "F"]  # F は維持率で売る順の先頭
+    assert [r["code_s"] for r in result["to_check"]] == ["G", "E"]    # 案の線と決算は違反と書かない
+
+
 @pytest.mark.parametrize("holding, previous_holdings, error", [
     ({"code_s": "X", "action": "hold", "exit": {"type": "price", "price": 100}}, [], "持つ理由"),
     ({"code_s": "X", "action": "hold", "reason": "受注が残る"}, [], "売る条件"),

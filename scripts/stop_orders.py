@@ -391,6 +391,24 @@ def _yen(v: Optional[float]) -> str:
     return f"{v:,.0f}" if isinstance(v, (int, float)) else "-"
 
 
+def suggestion_text(item: Dict[str, Any]) -> str:
+    """玉の「入れる値」。線を割っている玉は値を出さず、点検で決めた扱いに任せる (WebApp の一括取込も使う)。"""
+    if item["status"] in ("covered", "unconfirmed") or not item["need_qty"]:
+        return ""
+    if item["line_broken"]:
+        return "線を割っている (点検の扱いに従う)"
+    if item["suggested_trigger"]:
+        return f"{item['need_qty']}株 @{_yen(item['suggested_trigger'])} ({item['suggested_from']})"
+    return "-"
+
+
+def leak_items(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """逆指値なし・無効だけ・株数不足の玉を、報告と同じ順 (状態の順、その中で信用が先) に並べる。"""
+    order = {s: i for i, s in enumerate(STATUSES)}
+    return sorted((i for i in result["items"] if i["status"] in ("missing", "inactive_only", "short")),
+                  key=lambda x: (order[x["status"]], x["kind"] != "信用", x["code_s"]))
+
+
 def render_markdown(result: Dict[str, Any], basis: Dict[str, str]) -> str:
     c = result["counts"]
     out = [f"# 逆指値の突き合わせ {result['date']}", ""]
@@ -412,14 +430,7 @@ def render_markdown(result: Dict[str, Any], basis: Dict[str, str]) -> str:
     # 同じ状態の中では信用を先に出す (逆指値を入れる優先度の順)
     for i in sorted(result["items"], key=lambda x: (order[x["status"]], x["kind"] != "信用", x["code_s"])):
         ma = f"{i['ma_label']} {_yen(i['ma_value'])}" if i.get("ma_value") else "-"
-        if i["status"] in ("covered", "unconfirmed") or not i["need_qty"]:
-            put = ""
-        elif i["line_broken"]:
-            put = "線を割っている (点検の扱いに従う)"
-        elif i["suggested_trigger"]:
-            put = f"{i['need_qty']}株 @{_yen(i['suggested_trigger'])} ({i['suggested_from']})"
-        else:
-            put = "-"
+        put = suggestion_text(i)
         out.append(
             f"| {STATUS_LABEL[i['status']]} | {i['code_s']} {i['stock_name']} ({i['strategy'] or '-'}) | "
             f"{i['broker']}{i['kind']}{'(NISA)' if i['account_class'] == 'NISA' else ''} | "

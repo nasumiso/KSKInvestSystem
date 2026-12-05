@@ -2276,6 +2276,7 @@ class TestPortfolioBulkImport:
                             lambda *a, **k: (str(d), "テストのDownloads"))
         monkeypatch.setattr("webapp.routes.trade_history.TRADE_HISTORY_DIR", str(tmp_path / "trade_history"))
         monkeypatch.setattr(stop_orders, "STOP_ORDERS_DIR", str(tmp_path / "stop_orders"))
+        monkeypatch.setattr("portfolio_review.REVIEW_DIR", str(tmp_path / "portfolio_review"))
         # 約定 (楽天) と、6501 の現物に逆指値が入った注文照会
         header = ",".join(["約定日"] + ["c%d" % i for i in range(1, 28)])
         row = ["0"] * 28
@@ -2339,11 +2340,37 @@ class TestPortfolioBulkImport:
         from webapp.routes.portfolio import _bulk_import_summary
         check = {"counts": dict.fromkeys(("missing", "inactive_only", "short", "covered", "unconfirmed"), 0),
                  "coverage_pct": None, "expiring": 0, "strategy_unknown": [], "source_file": "s.csv",
-                 "fetched_at": "2026-12-04T08:00:00", "order_reused": False, "holdings_basis": basis}
+                 "fetched_at": "2026-12-04T08:00:00", "order_reused": False, "holdings_basis": basis,
+                 "items": []}
 
         texts = [x["text"] for x in _bulk_import_summary([], check, "", "2026-12-04")]
 
         assert [t for t in texts if t.startswith("保有: 今回取得なし")] == ([expected] if expected else [])
+
+    def test_summary_lists_each_leaking_lot_with_value_to_put_margin_first(self):
+        """逆指値が漏れている玉は1玉1行で、入れる値まで出す。線を割った玉は値を出さない (issue #640)。"""
+        from webapp.routes.portfolio import _bulk_import_summary
+
+        def item(code, kind, status, **kw):
+            return {"code_s": code, "stock_name": "銘柄" + code, "broker": "楽天", "kind": kind,
+                    "account_class": "特定", "qty": 100, "status": status, "need_qty": 100,
+                    "line_broken": False, "suggested_trigger": None, "suggested_from": None, **kw}
+        check = {"counts": {"missing": 2, "inactive_only": 0, "short": 1, "covered": 1, "unconfirmed": 0},
+                 "coverage_pct": 50.0, "expiring": 0, "strategy_unknown": [], "source_file": "s.csv",
+                 "fetched_at": "2026-12-05T08:00:00", "order_reused": False, "holdings_basis": {},
+                 "items": [item("1111", "現物", "missing", suggested_trigger=950, suggested_from="損切りライン"),
+                           item("2222", "信用", "short", need_qty=50, suggested_trigger=1900, suggested_from="25MA"),
+                           item("3333", "信用", "missing", line_broken=True),
+                           item("4444", "現物", "covered", need_qty=0)]}
+
+        texts = [x["text"] for x in _bulk_import_summary([], check, "", "2026-12-05")
+                 if x["text"].startswith("逆指値 (")]
+
+        assert texts == [
+            "逆指値 (逆指値なし): 3333 銘柄3333 楽天信用 100株 → 入れる値 線を割っている (点検の扱いに従う)",
+            "逆指値 (逆指値なし): 1111 銘柄1111 楽天現物 100株 → 入れる値 100株 @950 (損切りライン)",
+            "逆指値 (株数不足): 2222 銘柄2222 楽天信用 100株 → 入れる値 50株 @1,900 (25MA)",
+        ]
 
     @pytest.mark.parametrize("filename, ok", [
         ("stockorder(JP)_20261203.csv", True),
