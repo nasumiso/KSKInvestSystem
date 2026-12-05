@@ -1701,12 +1701,11 @@ def prefetch_yfinance_batch(code_s_list, stocks=None):
         # 各銘柄のデータを個別にキャッシュに保存
         for code_s, ticker_s in zip(batch_codes, tickers):
             try:
-                if len(batch_codes) == 1:
-                    # 1銘柄の場合はMultiIndexにならない
-                    single_df = df
-                else:
-                    # MultiIndexカラムから銘柄を抽出
+                # yfinance は1銘柄でも MultiIndex カラムを返すので、銘柄数ではなく列で判定する
+                if df.columns.nlevels > 1:
                     single_df = df.xs(ticker_s, level=1, axis=1)
+                else:
+                    single_df = df
                 if single_df.empty:
                     continue
                 # NaNの行を除去
@@ -1797,10 +1796,11 @@ def prefetch_yfinance_weekly_batch(code_s_list, stocks=None):
         # 各銘柄のデータを個別にキャッシュに保存
         for code_s, ticker_s in zip(batch_codes, tickers):
             try:
-                if len(batch_codes) == 1:
-                    single_df = df
-                else:
+                # yfinance は1銘柄でも MultiIndex カラムを返すので、銘柄数ではなく列で判定する
+                if df.columns.nlevels > 1:
                     single_df = df.xs(ticker_s, level=1, axis=1)
+                else:
+                    single_df = df
                 if single_df.empty:
                     continue
                 single_df = single_df.dropna(subset=["Close"])
@@ -2364,8 +2364,9 @@ def get_price_data(code_s, stock={}, upd=UPD_INTERVAL):
     """
     # 日次データ
     parsed_data, cur_prices = get_price_data_yahoo(code_s, stock, upd)
-    if not parsed_data and make_stock_db.get_market_code(stock) != "T":
+    if not parsed_data:
         # 地方市場は Yahoo の日本向け画面にあっても API では取得できないことがある。
+        # 東証でも Yahoo API が銘柄を返さなくなることがある (9508 で 404 が続いた)。
         log_print("yfinance日足取得失敗、Kabutanフォールバック: %s" % code_s)
         daily = get_daily_price_kabutan(code_s, upd)
         raw = daily.get("_daily_price_list_raw") or []

@@ -19,11 +19,31 @@ def test_ticker_market_segment(market, suffix):
     assert price._get_ticker_symbol("418A", {"market": market}) == "418A" + suffix
 
 
+@pytest.mark.parametrize("fetch,fname_attr", [
+    ("prefetch_yfinance_batch", "YFINANCE_CACHE_FNAME"),
+    ("prefetch_yfinance_weekly_batch", "YFINANCE_WEEKLY_CACHE_FNAME"),
+])
+def test_prefetch_single_ticker_multiindex(monkeypatch, tmp_path, fetch, fname_attr):
+    """1銘柄だけのバッチでも yfinance の MultiIndex 列から取り出してキャッシュに保存する。"""
+    import pandas as pd
+    idx = pd.to_datetime(["2026-11-24", "2026-12-01"])
+    cols = pd.MultiIndex.from_product(
+        [["Open", "High", "Low", "Close", "Volume", "Dividends", "Stock Splits"], ["9508.T"]])
+    df = pd.DataFrame([[100, 110, 90, 105, 1000, 0, 0], [105, 115, 95, 110, 1200, 0, 0]],
+                      index=idx, columns=cols)
+    monkeypatch.setattr(price.yf, "download", lambda *a, **kw: df)
+    monkeypatch.setattr(price, fname_attr, str(tmp_path / "c_%s.json"))
+    saved = []
+    monkeypatch.setattr(price, "_save_yfinance_cache", lambda fname, *a: saved.append(fname))
+    getattr(price, fetch)(["9508"])
+    assert saved == [str(tmp_path / "c_9508.json")]
+
+
 @pytest.mark.parametrize("market,yahoo_ok,expected_calls", [
-    ("名証Ｎ", False, 1), ("名証Ｎ", True, 0), ("東証Ｇ", False, 0),
+    ("名証Ｎ", False, 1), ("名証Ｎ", True, 0), ("東証Ｐ", False, 1),
 ])
 def test_local_daily_price_fallback(monkeypatch, market, yahoo_ok, expected_calls):
-    """地方市場の日足API失敗時に株探の終値・日付を共通経路へ渡す。"""
+    """日足API失敗時 (東証も含む) に株探の終値・日付を共通経路へ渡す。"""
     calls = []
     raw = [("26/11/06", "1,566", "1,638", "1,566", "1,622", "-116", "-6.7", "12,200")]
     monkeypatch.setattr(price, "get_price_data_yahoo", lambda *a: ({"price": 1700}, []) if yahoo_ok else ({}, []))
