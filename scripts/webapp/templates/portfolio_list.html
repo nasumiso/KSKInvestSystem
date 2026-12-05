@@ -69,6 +69,7 @@
   }
   .stage-struct .stage-main-select { max-width: 6.4em; }
   .stage-struct .stage-t-select { width: 4.1em; }
+  .stage-struct .stage-override-mark { font-size: 0.72em; color: #555; background: rgba(255,255,255,0.75); padding: 0 2px; border-radius: 2px; line-height: 1.2; }
   .chart-struct .chart-style-select { max-width: 6.8em; }
   .chart-struct .chart-state-select { max-width: 5.8em; }
   .stage-struct select:disabled,
@@ -609,7 +610,7 @@
       <th data-tap-explain data-page="1" title="21日 EMA の TMF (Twiggs Money Flow、0〜100、50が中立)&#10;何を測るか: 過去21日の「引け値の位置 (高値引け/安値引け) × 出来高」&#10;バーの見方 (表示レンジ 30〜70):&#10;  右へ緑 = 買い優勢 (50超、70以上で右端)&#10;  左へ赤 = 売り優勢 (50未満、30以下で左端)&#10;  中央線のみ = 拮抗 (50) / — = 未算出&#10;使いどころ: 売買トリガーにはせず、同じチャート位置の銘柄を比べるときの引けの需給の質 (下ヒゲ買い吸収 vs 上ヒゲ売り押され) の補助確認">需給バランス</th>
       <th data-page="1">時価総額</th>
       <th data-page="2">更新日</th>
-      <th data-page="2">ステージ</th>
+      <th data-page="2" class="{% if active_sort == 'stage' %}sort-active{% endif %}" title="有効ステージ (LLM 主軸＋人上書き) でソート"><a href="{{ sort_urls.stage }}">ステージ</a></th>
       <th data-page="2">チャートパターン</th>
       {# tooltip 文言は helpers.MONTHLY_TAG_DESCRIPTIONS を単一の出典にする (セル側と共通) #}
       <th data-tap-explain data-page="2" title="月足位置の自動判定。&#10;{{ monthly_tag_descriptions.values()|join('\n') }}">月足</th>
@@ -652,6 +653,7 @@
                 data-status-query="{{ row.status_query }}"
                 data-qty="{{ row.qty or 0 }}"
                 data-transitions='{{ row.transitions|tojson|forceescape }}'
+                data-stage-info='{{ (row.stage_info or {})|tojson|forceescape }}'
                 onclick="openPortfolioModalFromBadge(this)"
                 aria-label="保有ステータスを変更">{{ row.status_label }}</button>
 
@@ -710,12 +712,14 @@
       </td>
       <td data-tap-explain data-page="1" class="tmf-gauge-cell" title="{{ row.tmf_gauge.tooltip }}">{{ row.tmf_gauge.svg|safe }}</td>
       <td data-page="1" style="{{ row.styles.market_cap or '' }}">{{ row.market_cap }}</td>
-      {# issue #327: ページ2 (手動入力)。更新日/ステージ/チャートパターンをページ1から移設 #}
-      <td data-page="2" title="クリックで編集 (M/D 形式)"
+      {# issue #327 / #580: ページ2 (手動入力)。更新日は有効ステージの鮮度に揃える (LLM 主表示時は LLM 判定日) #}
+      {% set stage_info = row.stage_info or {} %}
+      <td data-page="2" title="{{ stage_info.update_tooltip or 'クリックで編集 (M/D 形式)' }}"
           data-style-field="last_research_update"
+          data-update-source="{{ stage_info.update_source or 'manual' }}"
           class="editable" data-code="{{ row.code_s }}" data-field="last_research_update"
-          style="{{ row.styles.last_research_update or '' }};cursor:pointer">{{ row.memo.last_research_update or "—" }}</td>
-      <td data-page="2" title="選択で保存 (ステージ変更時は更新日も当日に) / Ctrl+クリックで株探チャート"
+          style="{{ row.styles.last_research_update or '' }};cursor:{{ 'help' if stage_info.update_source == 'llm' else 'pointer' }}">{{ stage_info.update_md or "—" }}</td>
+      <td data-page="2" title="{{ (stage_info.tooltip + '\n\n') if stage_info.tooltip else '' }}選択で上書き保存 (— で LLM 判定へ戻す) / Ctrl+クリックで株探チャート"
           data-style-field="stage"
           class="stage-cell stage-struct-cell"
           data-code="{{ row.code_s }}"
@@ -741,6 +745,7 @@
             <option value="{{ t }}" {% if t == stage_struct.t %}selected{% endif %}>{{ t }}{{ stage_struct.unit or ('B' if stage_struct.s and stage_struct.s.startswith('2S') else 'T') }}</option>
             {% endfor %}
           </select>
+          <span class="stage-override-mark" {% if stage_info.source != 'override' %}hidden{% endif %} title="人の上書きが有効">人</span>
         </div>
       </td>
       <td data-page="2" title="選択で保存" class="jukyu-cell chart-struct-cell">
@@ -889,6 +894,8 @@
           <input type="date" name="action_date" value="{{ today_jst }}" max="{{ today_jst }}" required
                  class="portfolio-action-date" style="margin-left:0.4em;">
         </label>
+        {# issue #580: 新規1保 (買い) の直前に LLM ステージと根拠を表示 (3S/4S は警告) #}
+        <div id="portfolio-modal-stage-hint" style="display:none;margin-bottom:0.6em;padding:0.4em 0.6em;border-radius:4px;font-size:0.85em;"></div>
         {# issue #591: 新規1保なら買い、1保から下げるなら売りの教訓 (JS で切替) #}
         <div id="portfolio-modal-lessons" class="lesson-hint" style="margin-bottom:0.6em;color:#666;font-size:0.85em;"></div>
         <label style="display:block;margin-bottom:0.6em;">
@@ -1010,9 +1017,57 @@ function syncPortfolioQtyVisibility() {
   var isNewHold = toHold && (form && form.dataset.statusQuery !== 'hold');
   var isSell = !toHold && (form && form.dataset.statusQuery === 'hold');
   renderLessonScene(document.getElementById('portfolio-modal-lessons'), isNewHold ? '買い' : (isSell ? '売り' : ''));
+  var stageHintEl = document.getElementById('portfolio-modal-stage-hint');
+  var stageInfo = null;
+  if (isNewHold && form && form.dataset.stageInfo) {
+    try { stageInfo = JSON.parse(form.dataset.stageInfo); } catch (e) { stageInfo = null; }
+  }
+  renderPortfolioStageBuyHint(stageHintEl, isNewHold ? stageInfo : null);
   strategyRow.style.display = isNewHold ? '' : 'none';
   strategySelect.required = isNewHold;
   if (!isNewHold) syncPortfolioStrategyHint();  // 非表示時は hint もクリア
+}
+
+// issue #580: 買いダイアログに LLM ステージと根拠を表示 (3S/4S は警告色)
+function renderPortfolioStageBuyHint(el, info) {
+  if (!el) return;
+  if (!info || !info.stage) {
+    el.style.display = 'none';
+    el.textContent = '';
+    return;
+  }
+  el.style.display = '';
+  var caution = !!info.caution_for_buy;
+  el.style.background = caution ? '#fde2e2' : '#f5f5f5';
+  el.style.color = caution ? '#a00' : '#444';
+  var head = 'ステージ: ' + info.stage;
+  if (info.source === 'override') {
+    head += ' (人上書き / LLM ' + (info.llm_stage || '') + (info.week_md ? ' ' + info.week_md + '週' : '') + ')';
+  } else if (info.source === 'llm') {
+    head += ' (LLM' + (info.week_md ? ' ' + info.week_md + '週' : '') + ')';
+  } else if (info.source === 'human') {
+    head += ' (手入力)';
+  }
+  if (caution) head += ' — 下降・天井圏 (底値リバ戦略以外は要注意)';
+  el.innerHTML = '';
+  var p1 = document.createElement('div');
+  p1.style.fontWeight = caution ? 'bold' : 'normal';
+  p1.textContent = head;
+  el.appendChild(p1);
+  if (info.history) {
+    var p2 = document.createElement('div');
+    p2.style.fontSize = '0.9em';
+    p2.style.marginTop = '0.15em';
+    p2.textContent = '推移: ' + info.history;
+    el.appendChild(p2);
+  }
+  if (info.llm_rationale) {
+    var p3 = document.createElement('div');
+    p3.style.fontSize = '0.9em';
+    p3.style.marginTop = '0.15em';
+    p3.textContent = info.llm_rationale.split('\n')[0];
+    el.appendChild(p3);
+  }
 }
 
 // issue #363: 選択した戦略の出口基準 (description) を hint に出す。
@@ -1051,6 +1106,7 @@ function openPortfolioModalFromBadge(btn) {
   form.dataset.code = code;
   // issue #363: 戦略欄の表示判定 (新規1保遷移か) に現在ステータスを使う
   form.dataset.statusQuery = statusQuery;
+  form.dataset.stageInfo = btn.dataset.stageInfo || '';
 
   var select = document.getElementById('portfolio-modal-new-status');
   select.innerHTML = '';
@@ -1241,6 +1297,7 @@ function excludeFromUniverse(codeS) {
 
   function startEdit(td) {
     if (td.dataset.editing === '1') return;
+    if (td.dataset.field === 'last_research_update' && td.dataset.updateSource === 'llm') return;
     td.dataset.editing = '1';
 
     var field = td.dataset.field;
@@ -1469,8 +1526,9 @@ function excludeFromUniverse(codeS) {
       var payload = {
         stage_s: main.value || '',
         stage_t: tSel.disabled ? '' : (tSel.value || ''),
-        last_research_update: todayMD(),
       };
+      // 空 (—) は LLM 判定への差し戻しなので手動更新日を書き換えない (issue #580)
+      if (payload.stage_s) payload.last_research_update = todayMD();
       box.classList.add('saving');
       postMemo(code, payload).then(function(res) {
         box.classList.remove('saving');
@@ -1480,12 +1538,31 @@ function excludeFromUniverse(codeS) {
           return;
         }
         box.dataset.rescue = '0';
-        prev = { s: payload.stage_s, t: payload.stage_t, rescue: '0' };
-        syncDisabled();
         var tr = box.closest('tr');
         var disp = res.json.display || {};
+        var savedStruct = disp.stage_struct || { s: payload.stage_s, t: payload.stage_t };
+        main.value = savedStruct.s || '';
+        relabelTOptions();
+        tSel.value = savedStruct.t || '';
+        prev = { s: main.value || '', t: tSel.value || '', rescue: '0' };
+        syncDisabled();
+        var sInfo = disp.stage_info || {};
+        var ovMark = box.querySelector('.stage-override-mark');
+        if (ovMark) ovMark.hidden = sInfo.source !== 'override';
+        var td = box.closest('td');
+        if (td) {
+          td.title = (sInfo.tooltip ? sInfo.tooltip + '\n\n' : '')
+            + '選択で上書き保存 (— で LLM 判定へ戻す) / Ctrl+クリックで株探チャート';
+        }
+        var statusBtn = tr && tr.querySelector('.status-badge-button');
+        if (statusBtn && disp.stage_info) statusBtn.dataset.stageInfo = JSON.stringify(disp.stage_info);
         var dateTd = tr && tr.querySelector('td.editable[data-field="last_research_update"]');
-        if (dateTd) dateTd.textContent = disp.last_research_update || payload.last_research_update || '—';
+        if (dateTd) {
+          dateTd.textContent = disp.last_research_update || payload.last_research_update || '—';
+          dateTd.dataset.updateSource = sInfo.update_source || 'manual';
+          dateTd.title = sInfo.update_tooltip || 'クリックで編集 (M/D 形式)';
+          dateTd.style.cursor = (sInfo.update_source === 'llm') ? 'help' : 'pointer';
+        }
         if (window.applyPortfolioRowStyles) {
           window.applyPortfolioRowStyles(tr, res.json.styles || {});
         }

@@ -37,14 +37,12 @@ import import_portfolio_csv as csv_import
 import margin_estimate as me
 import portfolio_shelve as ps
 import research_shelve
-import stage_llm
 from ks_util import DATA_DIR, get_price_day, log_error
 from webapp.helpers import (
     MONTHLY_TAG_DESCRIPTIONS,
     SIGNAL_DESCRIPTIONS,
     TAG_DESCRIPTIONS,
     THEME_SUMMARY_SORT_FIELDS,
-    _parse_research_update_md,
     build_portfolio_theme_summary,
     build_sector_rotation_svg,
     compute_cell_styles,
@@ -84,7 +82,7 @@ STATUS_CHOICES = [
 DEFAULT_STATUS_QUERY = STATUS_CHOICES[0][0]  # "hold" — 書き込み POST 後フォールバック先
 PORTFOLIO_SORT_KEYS = {
     "position", "rank", "gyoutai", "rating", "rs",
-    "rs_change_1d", "rs_change_5d", "rs_change_20d",
+    "rs_change_1d", "rs_change_5d", "rs_change_20d", "stage",
 }
 DEFAULT_SORT_KEY = "position"
 DEFAULT_SORT_KEY_BY_STATUS = {
@@ -634,24 +632,10 @@ def _compose_chart_value(style: str, state: str) -> str:
     return "".join(((style or "").strip(), (state or "").strip()))
 
 
-def _stage_llm_view(memo: dict, llm: Optional[dict]) -> Optional[dict]:
-    """チャート一覧に出す LLM の読み取り (issue #580)。読み取りが無ければ None。"""
-    if not llm:
-        return None
-    updated = _parse_research_update_md(memo.get("last_research_update"), datetime.date.today())
-    week = llm.get("week") or ""
-    return {
-        "stage": llm.get("stage") or "",
-        "week_md": f"{int(week[5:7])}/{int(week[8:10])}" if len(week) == 10 else "",
-        "rationale": llm.get("rationale") or "",
-        "run_date": llm.get("run_date") or "",
-        "mismatch": stage_llm.is_mismatch(memo.get("stage") or "", llm, updated),
-    }
-
-
-def _augment_stage_chart_meta(memo: dict) -> dict:
+def _augment_stage_chart_meta(memo: dict, effective_stage: Optional[str] = None) -> dict:
     """テンプレート用に stage / jukyu_chart の分解済みメタ情報を足す。"""
-    memo["stage_struct"] = _parse_stage_value(memo.get("stage") or "")
+    stage_val = memo.get("stage") or "" if effective_stage is None else (effective_stage or "")
+    memo["stage_struct"] = _parse_stage_value(stage_val)
     memo["jukyu_chart_struct"] = _parse_chart_value(memo.get("jukyu_chart") or "")
     return memo
 
@@ -1395,6 +1379,16 @@ def update_memo(code_s: str):
         return _redirect_with_return_query(code_s=code_s)
 
     fields = _extract_memo_fields_from_form(request.form)
+    # issue #580: ステージを明示保存したときは、その時点の LLM 判定 ('<stage>@<week>') を上書きの基準として残す。
+    # 空 (—) に戻したとき、または LLM と完全に同じ値を選び直したときは上書きを解除する。
+    if "stage" in fields and "stage_override_llm" not in request.form:
+        if fields["stage"]:
+            import stage_llm
+            latest_llm = ps.latest_stage_llm_map().get(ps.normalize_code_s(code_s))
+            llm_stage = (latest_llm or {}).get("stage") or ""
+            fields["stage_override_llm"] = "" if fields["stage"] == llm_stage else stage_llm.override_anchor(latest_llm)
+        else:
+            fields["stage_override_llm"] = ""
 
     try:
         # reason は戦略の変更履歴に残す (issue #492)。保有中の戦略変更で画面が聞く
@@ -1422,9 +1416,12 @@ def update_memo(code_s: str):
                 row = rows[0]
                 body["styles"] = row.get("styles") or {}
                 # 表示文字列も返す (更新日 / ステージ等の見た目同期に使う)
+                eff_stage = row.get("effective_stage") or ""
                 body["display"] = {
-                    "last_research_update": (row.get("memo") or {}).get("last_research_update") or "—",
-                    "stage": (row.get("memo") or {}).get("stage") or "—",
+                    "last_research_update": row.get("effective_update_md") or "—",
+                    "stage": eff_stage or "—",
+                    "stage_struct": _parse_stage_value(eff_stage),
+                    "stage_info": row.get("stage_info") or {},
                     "jukyu_chart": (row.get("memo") or {}).get("jukyu_chart") or "",
                     "gyoutai_theme": (row.get("memo") or {}).get("gyoutai_theme") or "",
                     "gyoutai_themes": list((row.get("memo") or {}).get("gyoutai_themes") or []),
@@ -1616,7 +1613,7 @@ def dashboard():
         row["transitions"] = (
             _allowed_transitions_from(row.get("status", ""))
         )
-        row["memo"] = _augment_stage_chart_meta(row.get("memo") or {})
+        row["memo"] = _augment_stage_chart_meta(dict(row.get("memo") or {}), row.get("effective_stage"))
 
     # 一括変更モードは表示行があるとき有効
     delete_mode_allowed = bool(rows)
@@ -1646,7 +1643,7 @@ def dashboard():
         )
         for k in (
             "position", "rank", "gyoutai", "rating", "rs",
-            "rs_change_1d", "rs_change_5d", "rs_change_20d",
+            "rs_change_1d", "rs_change_5d", "rs_change_20d", "stage",
         )
     }
     rs_change_sort_cycle = {
@@ -1773,23 +1770,21 @@ def charts():
     if codes:
         rows.sort(key=lambda r: codes.index(r["code_s"]))
 
-    llm_map = ps.latest_stage_llm_map()
-
     # iframe 表示に必要な最小キーのみ JSON 化して渡す。
     # stage / 更新日 / 需給チャートはチャートページ上での inline 編集の初期値。
     stocks = [
         {
             "code_s": r["code_s"],
             "stock_name": r.get("stock_name") or "",
-            "stage": (r.get("memo") or {}).get("stage") or "",
-            "last_research_update": (r.get("memo") or {}).get("last_research_update") or "",
+            "stage": r.get("effective_stage") or "",
+            "last_research_update": r.get("effective_update_md") or "",
             "last_research_update_style": (r.get("styles") or {}).get("last_research_update") or "",
             "jukyu_chart": (r.get("memo") or {}).get("jukyu_chart") or "",
-            "stage_struct": _parse_stage_value((r.get("memo") or {}).get("stage") or ""),
+            "stage_struct": _parse_stage_value(r.get("effective_stage") or ""),
             "jukyu_chart_struct": _parse_chart_value((r.get("memo") or {}).get("jukyu_chart") or ""),
             "tags": r.get("tags") or "",
             "tags_tooltip": r.get("tags_tooltip") or "",
-            "stage_llm": _stage_llm_view(r.get("memo") or {}, llm_map.get(r["code_s"])),
+            "stage_info": r.get("stage_info") or {},
         }
         for r in rows
     ]
